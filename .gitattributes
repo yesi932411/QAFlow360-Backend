@@ -1,0 +1,24 @@
+# Normaliza finales de línea a LF en el repo (evita diffs falsos entre Windows y Linux/contenedores)
+* text=auto eol=lf
+
+# Scripts de Windows conservan CRLF
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+
+# Binarios: sin conversión ni diff de texto
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.webp binary
+*.pdf binary
+*.zip binary
+*.xlsx binary
+*.xls binary
+*.woff binary
+*.woff2 binary
+
+# Lockfiles: diff sin ruido en las revisiones
+package-lock.json -diff linguist-generated=true

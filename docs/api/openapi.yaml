@@ -1,0 +1,32 @@
+openapi: 3.0.3
+info:
+  title: QAFlow 360 API
+  version: 0.1.0
+  description: API REST del MVP QAFlow 360. Se amplía módulo a módulo.
+servers:
+  - url: /api/v1
+components:
+  securitySchemes:
+    bearerAuth: { type: http, scheme: bearer, bearerFormat: JWT }
+  schemas:
+    Error:
+      type: object
+      properties:
+        error:
+          type: object
+          properties:
+            code: { type: string, example: NOT_FOUND }
+            message: { type: string }
+            details: {}
+paths:
+  /health:
+    get:
+      summary: Estado del servicio
+      responses:
+        '200': { description: Servicio en línea }
+  /health/ready:
+    get:
+      summary: Estado del servicio y de la base de datos
+      responses:
+        '200': { description: API y DynamoDB disponibles }
+        '503': { description: Base de datos no disponible }

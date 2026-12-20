@@ -1,0 +1,37 @@
+# Dependencias
+node_modules/
+
+# Variables de entorno y secretos (solo se versiona .env.example)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Pruebas y cobertura
+coverage/
+.jest-cache/
+tests/postman/*.postman_environment.json
+!tests/postman/*.example.postman_environment.json
+
+# Empaquetado para Lambda / IaC
+*.zip
+.aws-sam/
+.serverless/
+cdk.out/
+
+# Datos locales de DynamoDB Local
+docker/dynamodb/
+*.db
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+
+# SO e IDE
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json
+.idea/
