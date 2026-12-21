@@ -126,6 +126,28 @@ docker compose down -v           # apaga y borra los datos de db
 Los destinos del gateway se configuran con `API_UPSTREAM` y `FRONTEND_UPSTREAM` ([nginx/templates/default.conf.template](nginx/templates/default.conf.template)). Si cambias `package.json`, reconstruye con `docker compose up --build -V`.
 
 
+## Calidad de código y CI
+
+ESLint 10 (flat config, [eslint.config.js](eslint.config.js)): reglas recomendadas para Node/CommonJS y
+Jest, más `eqeqeq`, `no-var`, `prefer-const`, `require-await`, `no-shadow` y sin variables sin usar.
+
+```bash
+docker compose exec web npm run lint        # revisar
+docker compose exec web npm run lint:fix    # corregir lo automático
+```
+
+[.github/workflows/ci.yml](.github/workflows/ci.yml) corre en cada push y pull request a `develop` y
+`main`:
+
+| Job | Qué hace |
+| --- | --- |
+| Lint y auditoría | `npm run lint` y `npm audit --omit=dev --audit-level=high` |
+| Pruebas | `docker compose run --rm --build test` con DynamoDB Local, igual que en local |
+| Imagen de producción | construye el target `production` y prueba `/api/v1/health` |
+
+El CI no usa secretos. El despliegue (CD) a ECR y Lambda se agrega cuando existan los recursos de AWS;
+sus credenciales irán en GitHub Secrets u OIDC, nunca en el YAML.
+
 ## Arquitectura
 
 Amplify Hosting (frontend) → API Gateway HTTP API → Lambda (imagen `production` desde ECR, con Lambda Web Adapter) → DynamoDB.
