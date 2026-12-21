@@ -88,7 +88,7 @@ function createRepository(key, { notFoundMessage = 'Recurso no encontrado' } = {
     },
 
     // Todos los registros de un índice (p. ej. todos los casos de un proyecto).
-    async findBy(attr, value) {
+    findBy(attr, value) {
       return queryPages({
         TableName: T(),
         IndexName: indexName(attr),
@@ -112,7 +112,7 @@ function createRepository(key, { notFoundMessage = 'Recurso no encontrado' } = {
     },
 
     // Tablas con clave compuesta: todos los ítems de una partición.
-    async findByPartition(value) {
+    findByPartition(value) {
       return queryPages({
         TableName: T(),
         KeyConditionExpression: '#pk = :v',

@@ -13,6 +13,8 @@
     "db:init": "node scripts/create-tables.js",
     "db:seed": "node scripts/seed.js",
     "db:migrate": "npm run db:init && npm run db:seed",
+    "lint": "eslint .",
+    "lint:fix": "eslint . --fix",
     "test": "jest --runInBand",
     "test:unit": "jest --selectProjects unit",
     "test:integration": "jest --runInBand --selectProjects integration",
@@ -57,6 +59,9 @@
     "multer": "^2.5.0"
   },
   "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.17.0",
+    "globals": "^17.15.0",
     "jest": "^30.5.2",
     "nodemon": "^3.1.14",
     "supertest": "^7.3.2"
