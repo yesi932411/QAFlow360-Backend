@@ -12,7 +12,7 @@ class AppError extends Error {
   static unauthorized(msg = 'No autenticado') { return new AppError(401, msg, 'UNAUTHORIZED'); }
   static forbidden(msg = 'Sin permiso') { return new AppError(403, msg, 'FORBIDDEN'); }
   static notFound(msg = 'Recurso no encontrado') { return new AppError(404, msg, 'NOT_FOUND'); }
-  static conflict(msg = 'Conflicto con registros relacionados') { return new AppError(409, msg, 'CONFLICT'); }
+  static conflict(msg = 'Conflicto con registros relacionados', details) { return new AppError(409, msg, 'CONFLICT', details); }
 }
 
 module.exports = AppError;

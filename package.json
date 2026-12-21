@@ -5,24 +5,41 @@
   "description": "API REST de QAFlow 360 (Express + DynamoDB, desplegable en AWS Lambda)",
   "main": "src/server.js",
   "engines": {
-    "node": ">=22"
+    "node": ">=26"
   },
   "scripts": {
     "start": "node src/server.js",
     "dev": "nodemon --legacy-watch --watch src src/server.js",
     "db:init": "node scripts/create-tables.js",
+    "db:seed": "node scripts/seed.js",
+    "db:migrate": "npm run db:init && npm run db:seed",
     "test": "jest --runInBand",
+    "test:unit": "jest --selectProjects unit",
+    "test:integration": "jest --runInBand --selectProjects integration",
     "test:coverage": "jest --runInBand --coverage"
   },
   "jest": {
-    "testEnvironment": "node",
-    "roots": [
-      "<rootDir>/tests"
-    ],
     "collectCoverageFrom": [
       "src/**/*.js",
       "!src/server.js",
       "!src/handler.js"
+    ],
+    "projects": [
+      {
+        "displayName": "unit",
+        "testEnvironment": "node",
+        "testMatch": [
+          "<rootDir>/tests/unit/**/*.test.js"
+        ]
+      },
+      {
+        "displayName": "integration",
+        "testEnvironment": "node",
+        "testMatch": [
+          "<rootDir>/tests/integration/**/*.test.js"
+        ],
+        "globalSetup": "<rootDir>/tests/setup/integration.global.js"
+      }
     ]
   },
   "dependencies": {
@@ -32,10 +49,12 @@
     "bcryptjs": "^3.0.3",
     "cors": "^2.8.6",
     "dotenv": "^18.0.10",
+    "exceljs": "^4.4.0",
     "express": "^5.3.0",
     "express-rate-limit": "^8.7.6",
     "helmet": "^9.0.0",
-    "jsonwebtoken": "^9.0.3"
+    "jsonwebtoken": "^9.0.3",
+    "multer": "^2.5.0"
   },
   "devDependencies": {
     "jest": "^30.5.2",

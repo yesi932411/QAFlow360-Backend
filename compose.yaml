@@ -1,0 +1,147 @@
+# QAFlow 360 · Backend — entorno de desarrollo local
+#
+#   docker compose up --build        levanta db → migrations (tablas + admin) → web → gateway
+#   docker compose run --rm test     ejecuta las pruebas Jest + Supertest
+#   docker compose down              apaga (conserva los datos de db)
+#   docker compose down -v           apaga y borra los datos de db
+#
+# Puertos en el equipo:
+#   http://localhost:8000/api/v1   API (web)
+#   http://localhost:8080          gateway Nginx: /api → API, / → frontend
+#   http://localhost:8100          DynamoDB Local (AWS CLI / NoSQL Workbench)
+#
+# La red qaflow360-net la crea este compose: levántalo antes que el del frontend.
+
+name: qaflow360-backend
+
+# Variables comunes de la API. Los secretos (JWT_SECRET) van en .env, que no se versiona.
+x-backend-env: &backend-env
+  NODE_ENV: development
+  PORT: "8000"
+  CORS_ORIGINS: http://localhost:3000,http://localhost:8080
+  AWS_REGION: us-east-1
+  DYNAMODB_ENDPOINT: http://db:8000
+  AWS_ACCESS_KEY_ID: local
+  AWS_SECRET_ACCESS_KEY: local
+  TABLE_PREFIX: qaflow-dev-
+
+x-backend-image: &backend-image
+  image: qaflow360-backend:dev
+  build:
+    context: .
+    target: development
+  env_file:
+    - path: .env
+      required: false
+
+services:
+  # ---------- DynamoDB Local ----------
+  db:
+    image: amazon/dynamodb-local:latest
+    command: ["-jar", "DynamoDBLocal.jar", "-sharedDb", "-dbPath", "/home/dynamodblocal/data"]
+    # El volumen nombrado se crea con dueño root y el usuario de la imagen (dynamodblocal) no puede
+    # escribir en él. Solo en local: el puerto queda en la red de Docker y en localhost.
+    user: root
+    working_dir: /home/dynamodblocal
+    ports:
+      - "8100:8000"
+    volumes:
+      - db-data:/home/dynamodblocal/data
+    healthcheck:
+      # DynamoDB responde 400 a un GET vacío: cualquier respuesta HTTP indica que está arriba.
+      test: ["CMD-SHELL", "curl -s -o /dev/null http://localhost:8000 || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+    restart: unless-stopped
+
+  # ---------- Migraciones + seed (idempotentes): tablas, índices y admin base; luego termina ----------
+  migrations:
+    <<: *backend-image
+    command: ["npm", "run", "db:migrate"]
+    environment:
+      <<: *backend-env
+      # Admin base de desarrollo. Se puede sobrescribir en .env.
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@local.qaflow360}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin12345}
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      disable: true
+    restart: "no"
+
+  # ---------- API ----------
+  web:
+    <<: *backend-image
+    environment:
+      <<: *backend-env
+    ports:
+      - "8000:8000"
+    volumes:
+      # Código montado para recarga automática con nodemon.
+      - ./:/app
+      # node_modules queda dentro del contenedor (no se mezcla con el del equipo).
+      - /app/node_modules
+    depends_on:
+      migrations:
+        condition: service_completed_successfully
+    networks:
+      default:
+      qaflow360-net:
+        aliases:
+          - api
+    restart: unless-stopped
+
+  # ---------- Pruebas (solo bajo demanda: docker compose run --rm test) ----------
+  test:
+    <<: *backend-image
+    profiles: ["test"]
+    command: ["npm", "test"]
+    environment:
+      <<: *backend-env
+      NODE_ENV: test
+      # Tablas propias de pruebas: no tocan los datos de desarrollo.
+      TABLE_PREFIX: qaflow-test-
+      BCRYPT_ROUNDS: "4"
+    volumes:
+      - ./:/app
+      - /app/node_modules
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      disable: true
+    restart: "no"
+
+  # ---------- Gateway local (emula API Gateway, ADR-001) ----------
+  gateway:
+    image: nginx:1.30-alpine
+    environment:
+      API_UPSTREAM: http://api:8000
+      FRONTEND_UPSTREAM: http://frontend:3000
+    ports:
+      - "8080:80"
+    volumes:
+      - ./nginx/templates:/etc/nginx/templates:ro
+    depends_on:
+      web:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/gateway/health || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    networks:
+      - default
+      - qaflow360-net
+    restart: unless-stopped
+
+networks:
+  # Red compartida con el compose del frontend (allí se declara como external).
+  qaflow360-net:
+    name: qaflow360-net
+
+volumes:
+  db-data:

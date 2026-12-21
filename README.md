@@ -11,11 +11,11 @@ El frontend vive en su propio repositorio (`QAFlow360-Frontend`). La documentaci
 
 | Capa | Tecnología |
 | --- | --- |
-| Runtime | Node.js 22 |
+| Runtime | Node.js 26 LTS (Lambda `nodejs26.x`) |
 | Framework | Express 5 |
 | Persistencia | Amazon DynamoDB (DynamoDB Local en desarrollo) |
 | Seguridad | JWT, bcryptjs, helmet, CORS restringido, rate limit |
-| Despliegue | AWS Lambda (`@codegenie/serverless-express`) detrás de API Gateway HTTP API |
+| Despliegue | Imagen de contenedor en AWS Lambda (ECR + Lambda Web Adapter) detrás de API Gateway HTTP API |
 | Pruebas | Jest, Supertest, Postman |
 
 ## Estructura
@@ -47,8 +47,8 @@ docs/
 ## Puesta en marcha
 
 1. Copiar `.env.example` a `.env` y definir `JWT_SECRET`.
-2. Levantar DynamoDB Local y la API (ver sección Contenedores).
-3. Crear las tablas: `npm run db:init`.
+2. Levantar el entorno con `docker compose up --build` (ver sección Contenedores).
+3. Las tablas las crea el servicio `migrations` automáticamente.
 
 | Script | Uso |
 | --- | --- |
@@ -66,6 +66,17 @@ Base `/api/v1`. Disponible hoy:
 | --- | --- | --- |
 | GET | `/health` | 200, servicio en línea |
 | GET | `/health/ready` | 200 si DynamoDB responde, 503 si no |
+| POST | `/auth/login`, `/auth/refresh` · GET `/auth/me` | M01 sesión (JWT) |
+| GET, POST, PATCH | `/usuarios` | M01, solo admin de plataforma |
+| GET, POST | `/proyectos` | M02, listar los proyectos del usuario y crear (admin) |
+| GET, PATCH, DELETE | `/t/{slug}` | M02, el proyecto (tenant) |
+| CRUD | `/t/{slug}/miembros`, `/versiones`, `/requerimientos` | M02 |
+| CRUD | `/t/{slug}/casos`, `/ejecuciones` (sin editar ni borrar), `/evidencias` | M03 |
+| CRUD | `/t/{slug}/defectos` | M04 |
+| POST, GET, DELETE | `/t/{slug}/validaciones` (`/columnas`, `/comparar`) | M05 |
+| GET | `/t/{slug}/trazabilidad`, `/resumen`, `/versiones/{id}/quality-gate` | M06 |
+
+Multi-tenant por proyecto: todo lo de un proyecto vive bajo `/t/{slug}` (ver [ADR-004](docs/architecture/ADR-004-aislamiento-por-proyecto.md)).
 
 Formato de error: `{ "error": { "code": "NOT_FOUND", "message": "..." } }`. Contrato completo en [docs/api/openapi.yaml](docs/api/openapi.yaml).
 
@@ -77,6 +88,7 @@ Una tabla por entidad, clave primaria `id`, GSI por entidad padre. Nombre real =
 | --- | --- |
 | Usuarios | correo |
 | Proyectos | responsableId |
+| ProyectosSlugs | — (clave `slug`, unicidad del tenant) |
 | Versiones | proyectoId |
 | Requerimientos | proyectoId, versionId |
 | CasosPrueba | requerimientoId |
@@ -86,11 +98,43 @@ Una tabla por entidad, clave primaria `id`, GSI por entidad padre. Nombre real =
 
 ## Contenedores
 
-Pendiente: Dockerfile y `compose.yaml`.
+El [Dockerfile](Dockerfile) tiene tres etapas sobre `node:26-alpine`, con usuario no root, `tini` como PID 1 y HEALTHCHECK a `/api/v1/health`:
+
+| Etapa | Uso | Comando |
+| --- | --- | --- |
+| `development` | Desarrollo local con nodemon | `docker build --target development .` |
+| `test` | Ejecuta Jest en la build (falla si falla una prueba) | `docker build --target test .` |
+| `production` | Imagen para AWS Lambda (Web Adapter) y pruebas locales de producción | `docker build --target production .` |
+
+El [compose.yaml](compose.yaml) levanta el entorno local completo. Debe levantarse antes que el del frontend, porque crea la red compartida `qaflow360-net`.
+
+| Servicio | Puerto en el equipo | Función |
+| --- | --- | --- |
+| `db` | 8100 (interno 8000) | DynamoDB Local con volumen persistente `db-data` |
+| `migrations` | — | Crea tablas e índices en cada `up` (idempotente) y se apaga |
+| `web` | 8000 | API con nodemon; alias `api` en `qaflow360-net` |
+| `test` | — | Pruebas bajo demanda |
+| `gateway` | 8080 | Nginx: `/api` a la API y `/` al frontend (alias `frontend`) |
+
+```bash
+docker compose up --build        # db → migrations → web → gateway
+docker compose run --rm test     # pruebas Jest + Supertest
+docker compose down              # apaga y conserva los datos
+docker compose down -v           # apaga y borra los datos de db
+```
+
+Los destinos del gateway se configuran con `API_UPSTREAM` y `FRONTEND_UPSTREAM` ([nginx/templates/default.conf.template](nginx/templates/default.conf.template)). Si cambias `package.json`, reconstruye con `docker compose up --build -V`.
+
 
 ## Arquitectura
 
-Amplify Hosting (frontend) → API Gateway HTTP API → Lambda (Express) → DynamoDB. Decisión y alternativas en [docs/architecture/ADR-001-api-gateway.md](docs/architecture/ADR-001-api-gateway.md).
+Amplify Hosting (frontend) → API Gateway HTTP API → Lambda (imagen `production` desde ECR, con Lambda Web Adapter) → DynamoDB.
+
+- [ADR-001](docs/architecture/ADR-001-api-gateway.md): API Gateway HTTP API frente a ALB y Nginx.
+- [ADR-002](docs/architecture/ADR-002-runtime-y-framework.md): Node 26, Express 5 y CommonJS.
+- [ADR-003](docs/architecture/ADR-003-lambda-imagen-contenedor.md): despliegue como imagen de contenedor con Web Adapter.
+- [ADR-004](docs/architecture/ADR-004-aislamiento-por-proyecto.md): aislamiento por proyecto (multi-tenant pool, tenant = proyecto) y roles.
+- [ADR-005](docs/architecture/ADR-005-reglas-de-negocio.md): auditor, flujo de defectos, comparador Excel y Quality Gate.
 
 ## Seguridad
 

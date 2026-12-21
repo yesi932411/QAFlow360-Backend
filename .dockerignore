@@ -1,8 +1,30 @@
+# Dependencias y artefactos: se instalan dentro de la imagen
 node_modules
 coverage
+*.zip
+
+# Secretos: nunca entran a la imagen (se pasan como variables en tiempo de ejecución)
 .env
 .env.*
 !.env.example
-npm-debug.log
+*.pem
+*.key
+
+# Control de versiones y archivos que no necesita la imagen
+.git
+.gitignore
+.gitattributes
+docs
+README.md
+tests/postman
 Dockerfile
 .dockerignore
+compose*.yaml
+compose*.yml
+docker-compose*.yml
+
+# Logs y SO
+npm-debug.log*
+*.log
+.DS_Store
+Thumbs.db
