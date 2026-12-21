@@ -49,7 +49,22 @@ exports.create = async (usuario) => {
 };
 
 // La tabla de usuarios es pequeña (una organización de demostración): Scan paginado.
-exports.list = async ({ limit, cursor: next }) => {
+// Con q (búsqueda por nombre o correo) se recorre toda la tabla y se devuelven las primeras
+// coincidencias sin cursor: un Scan con filtro y Limit devolvería páginas vacías o incompletas.
+exports.list = async ({ limit, cursor: next, q }) => {
+  if (q) {
+    const todos = [];
+    let ExclusiveStartKey;
+    do {
+      const res = await docClient.send(new ScanCommand({ TableName: T(), ExclusiveStartKey }));
+      todos.push(...(res.Items || []));
+      ExclusiveStartKey = res.LastEvaluatedKey;
+    } while (ExclusiveStartKey);
+    const items = todos
+      .filter((u) => `${u.nombre} ${u.correo}`.toLowerCase().includes(q))
+      .sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'));
+    return { items: items.slice(0, limit), nextCursor: null };
+  }
   const res = await docClient.send(new ScanCommand({
     TableName: T(),
     Limit: limit,

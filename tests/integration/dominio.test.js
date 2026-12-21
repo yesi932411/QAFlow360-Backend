@@ -84,6 +84,24 @@ describe('M02–M06 · flujo completo con aislamiento por proyecto', () => {
       hu = res.body;
     });
 
+    it('al editar, null quita la prioridad de una HU y la fecha objetivo de una versión', async () => {
+      const h = (await request(app).post(t(p1, '/requerimientos')).set(auth(qaP1)).send({ titulo: 'Con prioridad', prioridad: 'baja' })).body;
+      const sinPrio = await request(app).patch(t(p1, `/requerimientos/${h.id}`)).set(auth(qaP1)).send({ prioridad: null });
+      expect(sinPrio.status).toBe(200);
+      expect(sinPrio.body).not.toHaveProperty('prioridad');
+      expect(sinPrio.body.auditoria.hallazgos.map((x) => x.regla)).toContain('AUD08');
+      const v = (await request(app).post(t(p1, '/versiones')).set(auth(adminP1)).send({ nombre: 'v-fecha', fechaObjetivo: '2026-12-28' })).body;
+      const sinFecha = await request(app).patch(t(p1, `/versiones/${v.id}`)).set(auth(adminP1)).send({ fechaObjetivo: null });
+      expect(sinFecha.status).toBe(200);
+      expect(sinFecha.body).not.toHaveProperty('fechaObjetivo');
+      const vNull = await request(app).post(t(p1, '/versiones')).set(auth(adminP1)).send({ nombre: 'v-null', fechaObjetivo: null });
+      expect(vNull.status).toBe(201);
+      expect((await request(app).patch(t(p1, `/requerimientos/${h.id}`)).set(auth(qaP1)).send({ prioridad: 'urgente' })).status).toBe(400);
+      // Deja el proyecto como estaba: las pruebas siguientes cuentan sus historias y versiones.
+      expect((await request(app).delete(t(p1, `/requerimientos/${h.id}`)).set(auth(adminP1))).status).toBe(204);
+      for (const id of [v.id, vNull.body.id]) expect((await request(app).delete(t(p1, `/versiones/${id}`)).set(auth(adminP1))).status).toBe(204);
+    });
+
     it('una HU sin criterios ni historia tiene errores del auditor', async () => {
       const res = await request(app).post(t(p1, '/requerimientos')).set(auth(qaP1)).send({ titulo: 'Vacía' });
       expect(res.status).toBe(201);
@@ -223,7 +241,7 @@ describe('M02–M06 · flujo completo con aislamiento por proyecto', () => {
       expect((await request(app).get(t(p2, `/casos/${caso.id}`)).set(auth(admin))).status).toBe(404);
       expect((await request(app).patch(t(p2, `/defectos/${defecto.id}`)).set(auth(admin)).send({ comentario: 'x' })).status).toBe(404);
       expect((await request(app).get(t(p2, `/casos?requerimientoId=${hu.id}`)).set(auth(admin))).status).toBe(404);
-      expect((await request(app).get(t(p1, `/casos/${caso.id}`)).set(auth(admin))).status).toBe(200);
+      expect((await request(app).get(t(p1, `/casos/${caso.id}`)).set(auth(qaP1))).status).toBe(200);
     });
 
     it('un proyectoId en el cuerpo no saca la escritura del tenant de la URL', async () => {
@@ -236,6 +254,47 @@ describe('M02–M06 · flujo completo con aislamiento por proyecto', () => {
     it('las rutas sin tenant ya no existen', async () => {
       expect((await request(app).get(api('/casos')).set(auth(admin))).status).toBe(404);
       expect((await request(app).get(api(`/proyectos/${p1.id}`)).set(auth(admin))).status).toBe(404);
+    });
+  });
+
+  describe('admin de plataforma: gobierna los proyectos, no participa en ellos', () => {
+    it('no entra a los módulos de calidad (403)', async () => {
+      expect((await request(app).get(t(p1, '/casos')).set(auth(admin))).status).toBe(403);
+      expect((await request(app).get(t(p1, '/requerimientos')).set(auth(admin))).status).toBe(403);
+      expect((await request(app).get(t(p1, '/resumen')).set(auth(admin))).status).toBe(403);
+      expect((await request(app).get(t(p1, '/trazabilidad')).set(auth(admin))).status).toBe(403);
+      expect((await request(app).post(t(p1, '/versiones')).set(auth(admin)).send({ nombre: 'v9' })).status).toBe(403);
+      const res = await request(app).post(t(p1, '/requerimientos')).set(auth(admin)).send({ titulo: 'No permitido' });
+      expect(res.status).toBe(403);
+      expect(res.body.error.message).toMatch(/administrador de plataforma/);
+    });
+
+    it('ve y edita el proyecto y gestiona sus miembros', async () => {
+      expect((await request(app).get(t(p1)).set(auth(admin))).body).toMatchObject({ id: p1.id, miRol: 'admin' });
+      expect((await request(app).patch(t(p1)).set(auth(admin)).send({ descripcion: 'Editada por la plataforma' })).status).toBe(200);
+      expect((await request(app).get(t(p1, '/miembros')).set(auth(admin))).status).toBe(200);
+      const nuevo = await request(app).post(t(p1, '/miembros')).set(auth(admin))
+        .send({ correo: uniqueEmail('plat'), rol: 'qa', nombre: 'QA de plataforma', password: 'clave1234' });
+      expect(nuevo.status).toBe(201);
+      expect((await request(app).delete(t(p1, `/miembros/${nuevo.body.id}`)).set(auth(admin))).status).toBe(204);
+    });
+
+    it('no puede ser líder ni miembro de un proyecto (400)', async () => {
+      const lider = await request(app).post(api('/proyectos')).set(auth(admin)).send({ nombre: 'Con admin líder', responsableId: admin.usuario.id });
+      expect(lider.status).toBe(400);
+      expect(lider.body.error.details[0].campo).toBe('responsableId');
+      const miembro = await request(app).post(t(p1, '/miembros')).set(auth(adminP1)).send({ correo: admin.usuario.correo, rol: 'qa' });
+      expect(miembro.status).toBe(400);
+      expect(miembro.body.error.details[0].campo).toBe('correo');
+    });
+
+    it('el tablero de plataforma entrega cifras agregadas, solo al admin', async () => {
+      const res = await request(app).get(api('/plataforma/resumen')).set(auth(admin));
+      expect(res.status).toBe(200);
+      expect(res.body.totales.proyectos).toBeGreaterThanOrEqual(2);
+      expect(res.body.proyectosPorDecision).toEqual(expect.objectContaining({ candidata: expect.any(Number), sin_version: expect.any(Number) }));
+      expect(res.body.tendencia).toHaveLength(14);
+      expect((await request(app).get(api('/plataforma/resumen')).set(auth(adminP1))).status).toBe(403);
     });
   });
 

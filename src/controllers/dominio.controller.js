@@ -24,6 +24,9 @@ const ok = (fn) => async (req, res) => res.json(await fn(req));
 const created = (fn) => async (req, res) => res.status(201).json(await fn(req));
 const noContent = (fn) => async (req, res) => { await fn(req); res.status(204).end(); };
 
+// Tablero del administrador de plataforma: cifras agregadas de todos los proyectos.
+exports.plataforma = { resumen: ok(() => indicadores.plataforma()) };
+
 // Globales (fuera del tenant): listar y crear proyectos.
 exports.proyectos = {
   list: ok((req) => proyectos.list(req.user)),

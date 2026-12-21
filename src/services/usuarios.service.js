@@ -5,6 +5,7 @@ const bcrypt = require('bcryptjs');
 const config = require('../config/env');
 const repo = require('../repositories/usuarios.repository');
 const AppError = require('../utils/AppError');
+const { ROLES } = require('../utils/roles');
 
 // Vista pública: nunca se devuelven el hash ni la versión de tokens.
 const toPublic = (u) => u && ({
@@ -41,18 +42,17 @@ exports.list = async (params) => {
   return { items: items.map(toPublic), nextCursor };
 };
 
-exports.update = async (id, data, actor) => {
+exports.update = async (id, data) => {
   const actual = await repo.findById(id);
   if (!actual) throw AppError.notFound('Usuario no encontrado');
 
-  // Un administrador no puede quitarse a sí mismo el rol ni desactivarse (evita quedar sin admin).
-  if (actor.sub === id && (data.rol && data.rol !== actual.rol || data.activo === false)) {
-    throw AppError.conflict('No puedes cambiar tu propio rol ni desactivar tu propia cuenta');
+  // El administrador de plataforma es único: no se puede desactivar (ni a sí mismo).
+  if (actual.rol === ROLES.ADMIN && data.activo === false) {
+    throw AppError.conflict('La cuenta del administrador de plataforma no se puede desactivar');
   }
 
   const fields = { actualizadoEn: new Date().toISOString() };
   if (data.nombre !== undefined) fields.nombre = data.nombre;
-  if (data.rol !== undefined) fields.rol = data.rol;
   if (data.activo !== undefined) fields.activo = data.activo;
   if (data.password !== undefined) fields.passwordHash = await bcrypt.hash(data.password, config.security.bcryptRounds);
   if (data.password !== undefined || data.activo === false) fields.tokenVersion = (actual.tokenVersion || 0) + 1;

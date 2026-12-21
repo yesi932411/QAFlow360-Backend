@@ -54,8 +54,10 @@ class Validator {
     return this;
   }
 
-  oneOf(campo, values, { required = false } = {}) {
+  // allowNull: null borra el valor (p. ej. quitar la prioridad al editar).
+  oneOf(campo, values, { required = false, allowNull = false } = {}) {
     const raw = this.body[campo];
+    if (raw === null && allowNull) { this.data[campo] = null; return this; }
     if (raw === undefined || raw === null || raw === '') {
       if (required) this.fail(campo, 'Es obligatorio');
       return this;
@@ -122,8 +124,10 @@ class Validator {
     return this;
   }
 
-  isoDate(campo, { required = false } = {}) {
+  // allowNull: null borra la fecha (p. ej. quitar la fecha objetivo al editar).
+  isoDate(campo, { required = false, allowNull = false } = {}) {
     const raw = this.body[campo];
+    if (raw === null && allowNull) { this.data[campo] = null; return this; }
     if (raw === undefined || raw === null || raw === "") {
       if (required) this.fail(campo, "Es obligatorio");
       return this;

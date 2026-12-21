@@ -47,7 +47,7 @@ exports.version = {
     .string('nombre', { min: 1, max: 60 })
     .string('descripcion', { max: 1000 })
     .oneOf('estado', C.ESTADOS_VERSION)
-    .isoDate('fechaObjetivo')
+    .isoDate('fechaObjetivo', { allowNull: true })
     .result()),
 };
 
@@ -66,7 +66,7 @@ exports.requerimiento = {
     .string('titulo', { min: 3, max: 150 })
     .string('historia', { max: 2000 })
     .stringArray('criterios')
-    .oneOf('prioridad', C.PRIORIDADES)
+    .oneOf('prioridad', C.PRIORIDADES, { allowNull: true })
     .id('versionId', { allowNull: true })
     .result()),
   revision: (b) => validate(b).only(['comentario']).string('comentario', { max: 500 }).result(),

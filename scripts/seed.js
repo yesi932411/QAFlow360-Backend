@@ -85,6 +85,7 @@ async function seed({ log = console.log } = {}) {
   const admin = await asegurarUsuario({ nombre: 'Administrador', correo: data.correo, password: data.password, rol: ROLES.ADMIN }, log);
 
   await proyectos.asegurarSlugs(log); // proyectos creados antes del prefijo /t/{slug}
+  await proyectos.aplicarAdminUnico(admin, log); // un solo admin de plataforma, fuera de los proyectos
   if (!config.isProduction) await seedProyectos(admin, process.env.DEMO_PASSWORD || DEFAULTS.password, log);
 }
 

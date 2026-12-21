@@ -17,18 +17,26 @@ Multi-tenant en modelo **pool**: todos los proyectos comparten las mismas tablas
 - Cada registro hijo guarda `proyectoId` (versiones, historias, casos, ejecuciones, evidencias,
   defectos, validaciones) y tiene un índice `proyectoId-index` para consultarlo sin `Scan`.
 - La pertenencia vive en `ProyectoMiembros` (clave `proyectoId` + `usuarioId`, índice por usuario).
-- **Roles globales:** `admin` (administrador de plataforma) y `qa`.
+- **Roles globales:** `admin` (administrador de plataforma) y `qa` (cualquier otra cuenta).
 - **Roles por proyecto:** `admin_proyecto` y `qa`.
+- **Un solo administrador de plataforma** (el de la seed, `ADMIN_EMAIL`). Por la API no se crean
+  más ni se cambia el rol global: `POST /usuarios` recibe el tipo de cuenta dentro de un proyecto
+  (`admin_proyecto`, que exige `proyectoId`, o `qa`, con proyecto opcional) y crea la cuenta con
+  rol global `qa`.
+- **El admin de plataforma gobierna, no participa:** crea, edita y elimina proyectos, asigna su
+  líder y sus miembros y administra cuentas, pero no puede ser líder ni miembro de un proyecto
+  (400) y los módulos de calidad le responden 403. Su tablero (`GET /plataforma/resumen`) solo
+  muestra cifras agregadas de todos los proyectos.
 
 | Acción | admin (plataforma) | admin_proyecto | qa (miembro) | no miembro |
 |---|---|---|---|---|
-| Crear proyecto | ✅ | ❌ | ❌ | ❌ |
-| Eliminar proyecto (sin hijos) | ✅ | ❌ | ❌ | ❌ |
-| Editar proyecto, gestionar miembros y versiones | ✅ | ✅ | ❌ | ❌ |
-| Crear cuentas (rol global qa) al agregar miembros | ✅ | ✅ | ❌ | ❌ |
-| Crear y editar HU, casos, ejecuciones, evidencias, defectos, validaciones | ✅ | ✅ | ✅ | ❌ (403) |
-| Eliminar HU, casos, evidencias, defectos, validaciones | ✅ | ✅ | ❌ | ❌ |
-| Administrar usuarios de la plataforma (`/usuarios`) | ✅ | ❌ | ❌ | ❌ |
+| Crear y eliminar proyectos (sin hijos) | ✅ | ❌ | ❌ | ❌ |
+| Ver y editar el proyecto, asignar líder, gestionar miembros | ✅ | ✅ | ver | ❌ (403) |
+| Ser líder o miembro de un proyecto | ❌ (400) | ✅ | ✅ | — |
+| Gestionar versiones | ❌ (403) | ✅ | ❌ | ❌ |
+| Crear y editar HU, casos, ejecuciones, evidencias, defectos, validaciones; ver indicadores | ❌ (403) | ✅ | ✅ | ❌ (403) |
+| Eliminar HU, casos, evidencias, defectos, validaciones | ❌ (403) | ✅ | ❌ | ❌ |
+| Administrar cuentas (`/usuarios`) y ver el tablero de plataforma | ✅ | ❌ | ❌ | ❌ |
 
 - **Un solo punto de control:** `src/services/access.service.js` (`requireProyecto`,
   `requireRecurso`). Todo servicio de M02–M06 lo llama antes de leer o escribir; un recurso hijo se
@@ -66,6 +74,11 @@ Todo lo que pertenece a un proyecto se sirve bajo `/api/v1/t/{slug}/...`; en el 
   responden **404** a cualquier recurso de otro proyecto, aunque el usuario sea miembro de ese otro
   proyecto o sea admin de plataforma. Un `proyectoId` en el cuerpo o la query se ignora: lo pone el
   controlador desde el tenant.
+- La migración (`aplicarAdminUnico`, idempotente) pasa a `qa` cualquier otra cuenta con rol global
+  `admin`, retira al admin de plataforma de los proyectos donde figuraba y reasigna su liderazgo a
+  un `admin_proyecto` del proyecto.
+- Al iniciar sesión, quien pertenece a varios proyectos elige a cuál entrar (`/elegir`); con uno
+  solo entra directo; el admin de plataforma va a su tablero.
 - Los proyectos creados antes de esta decisión reciben su slug en la migración (`scripts/seed.js`,
   `asegurarSlugs`, idempotente).
 

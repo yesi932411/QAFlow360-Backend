@@ -7,7 +7,7 @@ const { tableName } = require('../config/tables');
 const repos = require('../repositories');
 const usuariosRepo = require('../repositories/usuarios.repository');
 const usuariosService = require('./usuarios.service');
-const { requireProyecto, SOLO_ADMIN_PROYECTO } = require('./access.service');
+const { requireProyecto, VER_PROYECTO, GESTION, SOLO_PLATAFORMA } = require('./access.service');
 const { CONTADORES_INICIALES } = require('./codigos.service');
 const AppError = require('../utils/AppError');
 const { ROLES, ROLES_PROYECTO } = require('../utils/roles');
@@ -19,9 +19,14 @@ const publico = (p, rol) => {
   return { ...rest, ...(rol ? { miRol: rol } : {}) };
 };
 
+// El administrador de plataforma gobierna los proyectos pero no participa en ellos:
+// no puede ser su líder ni su miembro.
+const NO_PARTICIPA = 'El administrador de plataforma no puede ser líder ni miembro de un proyecto';
+
 async function asegurarAdminProyecto(proyectoId, usuarioId, actor) {
   const u = await usuariosRepo.findById(usuarioId);
   if (!u || !u.activo) throw AppError.badRequest('Datos inválidos', [{ campo: 'responsableId', mensaje: 'El usuario no existe o está inactivo' }]);
+  if (u.rol === ROLES.ADMIN) throw AppError.badRequest('Datos inválidos', [{ campo: 'responsableId', mensaje: NO_PARTICIPA }]);
   await repos.miembros.put({ proyectoId, usuarioId, rol: ROLES_PROYECTO.ADMIN_PROYECTO, agregadoPor: actor.sub, agregadoEn: now() });
 }
 
@@ -84,7 +89,7 @@ exports.list = async (user) => {
 };
 
 exports.get = async (user, id) => {
-  const { proyecto, rol } = await requireProyecto(user, id);
+  const { proyecto, rol } = await requireProyecto(user, id, VER_PROYECTO);
   return publico(proyecto, rol);
 };
 
@@ -109,7 +114,7 @@ exports.create = async (user, data) => {
 };
 
 exports.update = async (user, id, data) => {
-  const { rol } = await requireProyecto(user, id, SOLO_ADMIN_PROYECTO);
+  const { rol } = await requireProyecto(user, id, GESTION);
   if (data.responsableId) await asegurarAdminProyecto(id, data.responsableId, user);
   const actualizado = await repos.proyectos.update(id, { ...data, actualizadoEn: now() });
   return publico(actualizado, rol);
@@ -117,8 +122,7 @@ exports.update = async (user, id, data) => {
 
 // RF02 / API04 / API10: solo se elimina un proyecto sin versiones ni historias (si no, 409).
 exports.remove = async (user, id) => {
-  const { proyecto } = await requireProyecto(user, id);
-  if (user.rol !== ROLES.ADMIN) throw AppError.forbidden('Solo el administrador de plataforma elimina proyectos');
+  const { proyecto } = await requireProyecto(user, id, SOLO_PLATAFORMA);
   const [conVersiones, conHistorias] = await Promise.all([
     repos.versiones.existsBy('proyectoId', id),
     repos.requerimientos.existsBy('proyectoId', id),
@@ -132,7 +136,7 @@ exports.remove = async (user, id) => {
 
 // ---------- Miembros ----------
 exports.listMiembros = async (user, proyectoId) => {
-  await requireProyecto(user, proyectoId);
+  await requireProyecto(user, proyectoId, VER_PROYECTO);
   const miembros = await repos.miembros.findByPartition(proyectoId);
   const usuarios = Object.fromEntries((await Promise.all(miembros.map((m) => usuariosRepo.findById(m.usuarioId))))
     .filter(Boolean).map((u) => [u.id, usuariosService.toPublic(u)]));
@@ -142,11 +146,13 @@ exports.listMiembros = async (user, proyectoId) => {
     .sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'));
 };
 
-// El admin del proyecto agrega una cuenta existente o crea una nueva (rol global qa) para su proyecto.
+// El admin del proyecto (o el de plataforma) agrega una cuenta existente o crea una nueva
+// (rol global qa) para el proyecto.
 exports.addMiembro = async (user, proyectoId, data) => {
-  await requireProyecto(user, proyectoId, SOLO_ADMIN_PROYECTO);
+  await requireProyecto(user, proyectoId, GESTION);
   let usuario = await usuariosRepo.findByCorreo(data.correo);
   let creado = false;
+  if (usuario?.rol === ROLES.ADMIN) throw AppError.badRequest('Datos inválidos', [{ campo: 'correo', mensaje: NO_PARTICIPA }]);
   if (!usuario) {
     if (!data.nombre || !data.password) {
       throw AppError.badRequest('La cuenta no existe: indica nombre y contraseña para crearla', [
@@ -172,7 +178,7 @@ async function protegerUltimoAdmin(proyectoId, usuarioId) {
 }
 
 exports.updateMiembro = async (user, proyectoId, usuarioId, { rol }) => {
-  await requireProyecto(user, proyectoId, SOLO_ADMIN_PROYECTO);
+  await requireProyecto(user, proyectoId, GESTION);
   const actual = await repos.miembros.getOrFail({ proyectoId, usuarioId });
   if (actual.rol === ROLES_PROYECTO.ADMIN_PROYECTO && rol !== actual.rol) await protegerUltimoAdmin(proyectoId, usuarioId);
   const m = await repos.miembros.update({ proyectoId, usuarioId }, { rol });
@@ -180,8 +186,67 @@ exports.updateMiembro = async (user, proyectoId, usuarioId, { rol }) => {
 };
 
 exports.removeMiembro = async (user, proyectoId, usuarioId) => {
-  await requireProyecto(user, proyectoId, SOLO_ADMIN_PROYECTO);
+  await requireProyecto(user, proyectoId, GESTION);
   const actual = await repos.miembros.getOrFail({ proyectoId, usuarioId });
   if (actual.rol === ROLES_PROYECTO.ADMIN_PROYECTO) await protegerUltimoAdmin(proyectoId, usuarioId);
   await repos.miembros.remove({ proyectoId, usuarioId });
+};
+
+// ---------- Cuentas (M01, admin de plataforma) ----------
+// Toda cuenta nueva tiene rol global qa: solo existe un administrador de plataforma (el de la seed).
+// "Administrador de proyecto" es un rol dentro de un proyecto, así que exige el proyecto;
+// una cuenta QA puede crearse sin proyecto y asignarse después en Miembros.
+exports.crearCuenta = async (actor, { nombre, correo, password, rol, proyectoId }) => {
+  if (rol === ROLES_PROYECTO.ADMIN_PROYECTO && !proyectoId) {
+    throw AppError.badRequest('Datos inválidos', [{ campo: 'proyectoId', mensaje: 'Un administrador de proyecto necesita su proyecto' }]);
+  }
+  const proyecto = proyectoId ? await repos.proyectos.get(proyectoId) : null;
+  if (proyectoId && !proyecto) throw AppError.badRequest('Datos inválidos', [{ campo: 'proyectoId', mensaje: 'El proyecto no existe' }]);
+  const usuario = await usuariosService.create({ nombre, correo, password, rol: ROLES.QA });
+  if (!proyecto) return { ...usuario, proyectos: [] };
+  await repos.miembros.put({ proyectoId, usuarioId: usuario.id, rol, agregadoPor: actor.sub, agregadoEn: now() });
+  return { ...usuario, proyectos: [{ id: proyecto.id, slug: proyecto.slug, nombre: proyecto.nombre, rol }] };
+};
+
+// Proyectos de cada cuenta (para la tabla de Usuarios).
+exports.proyectosDe = async (usuarioIds) => {
+  const membresias = (await Promise.all(usuarioIds.map((id) => repos.miembros.findBy('usuarioId', id)))).flat();
+  const proyectos = Object.fromEntries((await repos.proyectos.batchGet(membresias.map((m) => m.proyectoId))).map((p) => [p.id, p]));
+  const por = Object.fromEntries(usuarioIds.map((id) => [id, []]));
+  membresias.filter((m) => proyectos[m.proyectoId]).forEach((m) => {
+    const p = proyectos[m.proyectoId];
+    por[m.usuarioId].push({ id: p.id, slug: p.slug, nombre: p.nombre, rol: m.rol });
+  });
+  Object.values(por).forEach((l) => l.sort((a, b) => a.nombre.localeCompare(b.nombre, 'es')));
+  return por;
+};
+
+// ---------- Migración: un solo administrador de plataforma, que no participa en proyectos ----------
+// Idempotente. 1) Cualquier otra cuenta con rol global admin pasa a qa (conserva sus proyectos).
+// 2) El admin de plataforma sale de los proyectos donde figuraba; si era su líder, el liderazgo
+//    pasa a un admin_proyecto del proyecto (o queda sin líder, con aviso).
+exports.aplicarAdminUnico = async (admin, log = () => {}) => {
+  const usuarios = [];
+  let cursorUsuarios;
+  do {
+    const { items, nextCursor } = await usuariosRepo.list({ limit: 100, cursor: cursorUsuarios });
+    usuarios.push(...items);
+    cursorUsuarios = nextCursor;
+  } while (cursorUsuarios);
+  for (const u of usuarios.filter((x) => x.rol === ROLES.ADMIN && x.id !== admin.id)) {
+    await usuariosRepo.update(u.id, { rol: ROLES.QA, tokenVersion: (u.tokenVersion || 0) + 1, actualizadoEn: now() });
+    log(`~ ${u.correo}: rol global admin → qa (solo hay un administrador de plataforma)`);
+  }
+
+  for (const m of await repos.miembros.findBy('usuarioId', admin.id)) {
+    await repos.miembros.remove({ proyectoId: m.proyectoId, usuarioId: admin.id });
+    log(`~ admin de plataforma retirado de los miembros de ${m.proyectoId}`);
+  }
+  for (const p of (await repos.proyectos.listAll()).filter((x) => x.responsableId === admin.id)) {
+    const nuevo = (await repos.miembros.findByPartition(p.id)).find((m) => m.rol === ROLES_PROYECTO.ADMIN_PROYECTO);
+    await repos.proyectos.update(p.id, { responsableId: nuevo ? nuevo.usuarioId : null, actualizadoEn: now() });
+    log(nuevo
+      ? `~ ${p.nombre}: líder reasignado a un admin del proyecto`
+      : `! ${p.nombre}: sin admin de proyecto; asígnalo desde Proyectos`);
+  }
 };

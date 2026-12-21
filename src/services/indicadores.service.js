@@ -126,6 +126,67 @@ exports.trazabilidad = async (user, proyectoId, versionId) => {
   };
 };
 
+// Ejecuciones de los últimos 14 días, por resultado.
+function tendencia14(ejecuciones) {
+  const dias = [...Array(14)].map((_, i) => new Date(Date.now() - (13 - i) * 86400000).toISOString().slice(0, 10));
+  return dias.map((dia) => ({
+    dia,
+    ...contar(ejecuciones.filter((e) => e.fecha.slice(0, 10) === dia), 'resultado', ['aprobado', 'fallido', 'bloqueado']),
+  }));
+}
+
+// Versión que representa al proyecto: la que está en pruebas o, si no hay, la más reciente.
+const versionActual = (versiones) => versiones.find((v) => v.estado === 'en_pruebas')
+  || [...versiones].sort((a, b) => b.creadoEn.localeCompare(a.creadoEn))[0];
+
+// Tablero del administrador de plataforma: solo cifras agregadas de todos los proyectos, sin el
+// detalle de ninguno (no participa en su trabajo de calidad). Tablas pequeñas: lectura completa.
+exports.plataforma = async () => {
+  const [proyectos, versiones, hus, casos, ejecuciones, defectos, miembros, validaciones] = await Promise.all([
+    repos.proyectos.listAll(), repos.versiones.listAll(), repos.requerimientos.listAll(), repos.casos.listAll(),
+    repos.ejecuciones.listAll(), repos.defectos.listAll(), repos.miembros.listAll(), repos.validaciones.listAll(),
+  ]);
+  const de = (lista, id) => lista.filter((x) => x.proyectoId === id);
+  const decisiones = { candidata: 0, requiere_revision: 0, bloqueada: 0, pendiente: 0, sin_version: 0 };
+  for (const p of proyectos) {
+    const v = versionActual(de(versiones, p.id));
+    if (!v) { decisiones.sin_version += 1; continue; }
+    const datos = { hus: de(hus, p.id), casos: de(casos, p.id), ejecuciones: de(ejecuciones, p.id), defectos: de(defectos, p.id) };
+    decisiones[calcular(v, datos).qualityGate.decision] += 1;
+  }
+  const conAdmin = new Set(miembros.filter((m) => m.rol === 'admin_proyecto').map((m) => m.proyectoId));
+  const finalizadas = ejecuciones.filter((e) => RESULTADOS_FINALIZADOS.includes(e.resultado));
+  const conCasos = new Set(casos.map((c) => c.requerimientoId));
+
+  return {
+    calculadoEn: new Date().toISOString(),
+    totales: {
+      proyectos: proyectos.length,
+      proyectosSinAdmin: proyectos.filter((p) => !conAdmin.has(p.id)).length,
+      usuariosAsignados: new Set(miembros.map((m) => m.usuarioId)).size,
+      versiones: versiones.length,
+      historias: hus.length,
+      casos: casos.length,
+      ejecuciones: ejecuciones.length,
+      defectos: defectos.length,
+      defectosAbiertos: defectos.filter(abierto).length,
+      validaciones: validaciones.length,
+    },
+    porcentajes: {
+      // HU con al menos un caso / todas las HU
+      cobertura: porc(hus.filter((h) => conCasos.has(h.id)).length, hus.length),
+      // ejecuciones aprobadas / ejecuciones finalizadas
+      exito: porc(finalizadas.filter((e) => e.resultado === 'aprobado').length, finalizadas.length),
+      // proyectos cuya versión actual es candidata / proyectos con versión
+      proyectosCandidatos: porc(decisiones.candidata, proyectos.length - decisiones.sin_version),
+    },
+    proyectosPorDecision: decisiones,
+    ejecucionesPorResultado: contar(ejecuciones, 'resultado', ['aprobado', 'fallido', 'bloqueado']),
+    defectosAbiertosPorSeveridad: contar(defectos.filter(abierto), 'severidad', ['critica', 'alta', 'media', 'baja']),
+    tendencia: tendencia14(ejecuciones),
+  };
+};
+
 // Tablero del proyecto: totales, distribución y Quality Gate por versión.
 exports.resumen = async (user, proyectoId) => {
   const { proyecto } = await requireProyecto(user, proyectoId);
@@ -136,12 +197,7 @@ exports.resumen = async (user, proyectoId) => {
   ]);
   const { hus, casos, ejecuciones, defectos } = datos;
 
-  // Ejecuciones de los últimos 14 días, por resultado.
-  const dias = [...Array(14)].map((_, i) => new Date(Date.now() - (13 - i) * 86400000).toISOString().slice(0, 10));
-  const tendencia = dias.map((dia) => ({
-    dia,
-    ...contar(ejecuciones.filter((e) => e.fecha.slice(0, 10) === dia), 'resultado', ['aprobado', 'fallido', 'bloqueado']),
-  }));
+  const tendencia = tendencia14(ejecuciones);
 
   const ultimasValidaciones = validaciones.sort((a, b) => numero(b) - numero(a)).slice(0, 5)
     .map((v) => ({ id: v.id, codigo: v.codigo, resultado: v.resultado, resumen: v.resumen, creadoEn: v.creadoEn }));

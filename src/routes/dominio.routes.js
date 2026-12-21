@@ -27,6 +27,11 @@ proyectos.use(authenticate);
 proyectos.get('/', C.proyectos.list);
 proyectos.post('/', authorize(ROLES.ADMIN), C.proyectos.create);
 
+// M06 Tablero del administrador de plataforma (solo cifras agregadas)
+const plataforma = Router();
+plataforma.use(authenticate, authorize(ROLES.ADMIN));
+plataforma.get('/resumen', C.plataforma.resumen);
+
 // ---------- Tenant: /t/{slug} ----------
 // M02 Versiones + M06 Quality Gate
 const versiones = crud(C.versiones);
@@ -72,4 +77,4 @@ proyecto.use('/evidencias', evidencias);                                        
 proyecto.use('/defectos', crud(C.defectos));                                             // M04
 proyecto.use('/validaciones', validaciones);                                             // M05
 
-module.exports = { proyectos, proyecto };
+module.exports = { proyectos, plataforma, proyecto };

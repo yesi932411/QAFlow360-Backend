@@ -69,6 +69,7 @@ Base `/api/v1`. Disponible hoy:
 | POST | `/auth/login`, `/auth/refresh` · GET `/auth/me` | M01 sesión (JWT) |
 | GET, POST, PATCH | `/usuarios` | M01, solo admin de plataforma |
 | GET, POST | `/proyectos` | M02, listar los proyectos del usuario y crear (admin) |
+| GET | `/plataforma/resumen` | M06, tablero del admin de plataforma: cifras agregadas |
 | GET, PATCH, DELETE | `/t/{slug}` | M02, el proyecto (tenant) |
 | CRUD | `/t/{slug}/miembros`, `/versiones`, `/requerimientos` | M02 |
 | CRUD | `/t/{slug}/casos`, `/ejecuciones` (sin editar ni borrar), `/evidencias` | M03 |
