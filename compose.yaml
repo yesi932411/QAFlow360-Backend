@@ -1,6 +1,6 @@
 # QAFlow 360 · Backend — entorno de desarrollo local
 #
-#   docker compose up --build        levanta db → migrations (tablas + admin) → web → gateway
+#   docker compose up --build        levanta db + s3 → migrations (tablas + bucket + permisos RBAC + admin) → web → gateway
 #   docker compose run --rm test     ejecuta las pruebas Jest + Supertest
 #   docker compose down              apaga (conserva los datos de db)
 #   docker compose down -v           apaga y borra los datos de db
@@ -9,6 +9,7 @@
 #   http://localhost:8000/api/v1   API (web)
 #   http://localhost:8080          gateway Nginx: /api → API, / → frontend
 #   http://localhost:8100          DynamoDB Local (AWS CLI / NoSQL Workbench)
+#   http://localhost:9090          S3Mock: imágenes de evidencias y defectos (S3 en AWS)
 #
 # La red qaflow360-net la crea este compose: levántalo antes que el del frontend.
 
@@ -24,6 +25,8 @@ x-backend-env: &backend-env
   AWS_ACCESS_KEY_ID: local
   AWS_SECRET_ACCESS_KEY: local
   TABLE_PREFIX: qaflow-dev-
+  S3_ENDPOINT: http://s3:9090
+  S3_BUCKET: qaflow-dev-imagenes
 
 x-backend-image: &backend-image
   image: qaflow360-backend:dev
@@ -56,6 +59,28 @@ services:
       start_period: 5s
     restart: unless-stopped
 
+  # ---------- S3 local (S3Mock): imágenes de evidencias y defectos ----------
+  # Mismo API que S3; las imágenes quedan en el volumen s3-data y sobreviven a los reinicios.
+  # (LocalStack gratuito no conserva los datos al reiniciar.) En AWS se usa el bucket real.
+  s3:
+    image: adobe/s3mock:5.2.3
+    environment:
+      COM_ADOBE_TESTING_S3MOCK_STORE_ROOT: /data
+      COM_ADOBE_TESTING_S3MOCK_STORE_RETAIN_FILES_ON_EXIT: "true"
+    # Como en db: el volumen nombrado se crea con dueño root.
+    user: root
+    ports:
+      - "9090:9090"
+    volumes:
+      - s3-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:9090/ || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 10s
+    restart: unless-stopped
+
   # ---------- Migraciones + seed (idempotentes): tablas, índices y admin base; luego termina ----------
   migrations:
     <<: *backend-image
@@ -67,6 +92,8 @@ services:
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin12345}
     depends_on:
       db:
+        condition: service_healthy
+      s3:
         condition: service_healthy
     healthcheck:
       disable: true
@@ -104,12 +131,15 @@ services:
       NODE_ENV: test
       # Tablas propias de pruebas: no tocan los datos de desarrollo.
       TABLE_PREFIX: qaflow-test-
+      S3_BUCKET: qaflow-test-imagenes
       BCRYPT_ROUNDS: "4"
     volumes:
       - ./:/app
       - /app/node_modules
     depends_on:
       db:
+        condition: service_healthy
+      s3:
         condition: service_healthy
     healthcheck:
       disable: true
@@ -145,3 +175,4 @@ networks:
 
 volumes:
   db-data:
+  s3-data:

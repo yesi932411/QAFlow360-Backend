@@ -85,13 +85,13 @@ function calcular(version, { hus, casos, ejecuciones, defectos }) {
 }
 
 exports.qualityGate = async (user, versionId) => {
-  const { item: version } = await requireRecurso(user, repos.versiones, versionId);
+  const { item: version } = await requireRecurso(user, repos.versiones, versionId, 'trazabilidad:ver');
   return { calculadoEn: new Date().toISOString(), ...calcular(version, await datosProyecto(version.proyectoId)) };
 };
 
 // RF07: HU → casos → última ejecución → defectos. Señala historias sin casos.
 exports.trazabilidad = async (user, proyectoId, versionId) => {
-  await requireProyecto(user, proyectoId);
+  await requireProyecto(user, proyectoId, 'trazabilidad:ver');
   const { hus, casos, ejecuciones, defectos } = await datosProyecto(proyectoId);
   const ultimas = ultimasPorCaso(ejecuciones, versionId);
   const filas = hus
@@ -189,7 +189,7 @@ exports.plataforma = async () => {
 
 // Tablero del proyecto: totales, distribución y Quality Gate por versión.
 exports.resumen = async (user, proyectoId) => {
-  const { proyecto } = await requireProyecto(user, proyectoId);
+  const { proyecto } = await requireProyecto(user, proyectoId, 'trazabilidad:ver');
   const [datos, versiones, validaciones] = await Promise.all([
     datosProyecto(proyectoId),
     repos.versiones.findBy('proyectoId', proyectoId),

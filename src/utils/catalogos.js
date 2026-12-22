@@ -17,7 +17,9 @@ const TRANSICIONES_DEFECTO = {
   cerrado: ['abierto'],
   rechazado: ['abierto'],
 };
-const TIPOS_EVIDENCIA = ['texto', 'enlace'];
+const TIPOS_EVIDENCIA = ['texto', 'enlace', 'imagen'];
+// Imágenes por registro (ejecución, defecto o reprueba).
+const MAX_IMAGENES = 10;
 
 module.exports = {
   SEVERIDADES,
@@ -29,4 +31,5 @@ module.exports = {
   ESTADOS_DEFECTO_ABIERTOS,
   TRANSICIONES_DEFECTO,
   TIPOS_EVIDENCIA,
+  MAX_IMAGENES,
 };

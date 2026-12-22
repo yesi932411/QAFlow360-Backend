@@ -14,6 +14,7 @@ const evidencias = require('../services/evidencias.service');
 const defectos = require('../services/defectos.service');
 const validaciones = require('../services/validaciones.service');
 const indicadores = require('../services/indicadores.service');
+const imagenes = require('../services/imagenes.service');
 
 const pid = (req) => req.tenant.proyecto.id;
 // Filtros de consulta + el proyecto del tenant (un proyectoId en la query se ignora).
@@ -78,6 +79,15 @@ exports.ejecuciones = {
   create: created((req) => ejecuciones.create(req.actor, V.ejecucion.create(req.body))),
 };
 
+// Imágenes (S3): se suben una a una y se sirven por la API, con sesión y permisos.
+exports.imagenes = {
+  subir: created((req) => imagenes.subir(req.actor, pid(req), req.imagen)),
+  ver: async (req, res) => {
+    const { tipo, bytes } = await imagenes.obtener(req.actor, req.params.id);
+    res.set({ 'Content-Type': tipo, 'Cache-Control': 'private, max-age=86400', 'Content-Disposition': 'inline' }).send(bytes);
+  },
+};
+
 exports.evidencias = {
   list: ok((req) => evidencias.list(req.actor, V.query(req.query, ['ejecucionId']).ejecucionId)),
   create: created((req) => evidencias.create(req.actor, V.evidencia.create(req.body))),
@@ -90,6 +100,7 @@ exports.defectos = {
   create: created((req) => defectos.create(req.actor, V.defecto.create(req.body))),
   update: ok((req) => defectos.update(req.actor, req.params.id, V.defecto.update(req.body))),
   remove: noContent((req) => defectos.remove(req.actor, req.params.id)),
+  reprueba: created((req) => defectos.reprueba(req.actor, req.params.id, V.defecto.reprueba(req.body))),
 };
 
 exports.validaciones = {

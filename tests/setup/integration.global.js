@@ -8,4 +8,8 @@ module.exports = async () => {
   }
   const { ensureTables } = require('../../scripts/create-tables');
   await ensureTables({ log: () => {} });
+  // Bucket de imágenes de pruebas en S3Mock (S3_BUCKET=qaflow-test-imagenes).
+  await require('../../scripts/create-bucket').ensureBucket({ log: () => {} });
+  // Catálogo de permisos del RBAC desde los endpoints (como en db:migrate).
+  await require('../../scripts/sync-permisos').main({ log: () => {} });
 };

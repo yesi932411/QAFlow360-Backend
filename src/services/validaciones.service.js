@@ -2,7 +2,7 @@
 
 const crypto = require('node:crypto');
 const repos = require('../repositories');
-const { requireProyecto, requireRecurso, SOLO_ADMIN_PROYECTO } = require('./access.service');
+const { requireProyecto, requireRecurso } = require('./access.service');
 const codigos = require('./codigos.service');
 const comparador = require('./comparador.service');
 const AppError = require('../utils/AppError');
@@ -25,7 +25,7 @@ exports.columnas = async (files) => {
 
 // RF06: compara y guarda el resumen como evidencia de la validación (los archivos no se guardan).
 exports.comparar = async (user, { proyectoId, clave, casoPruebaId }, files) => {
-  await requireProyecto(user, proyectoId);
+  await requireProyecto(user, proyectoId, 'validaciones:comparar');
   if (casoPruebaId) {
     const caso = await repos.casos.get(casoPruebaId);
     if (!caso || caso.proyectoId !== proyectoId) {
@@ -52,15 +52,15 @@ exports.comparar = async (user, { proyectoId, clave, casoPruebaId }, files) => {
 
 // El historial devuelve solo el resumen; el detalle se pide por id.
 exports.list = async (user, proyectoId) => {
-  await requireProyecto(user, proyectoId);
+  await requireProyecto(user, proyectoId, 'validaciones:ver');
   return (await repos.validaciones.findBy('proyectoId', proyectoId))
     .sort((x, y) => numero(y) - numero(x))
     .map(({ detalle, ...rest }) => rest);
 };
 
-exports.get = async (user, id) => (await requireRecurso(user, repos.validaciones, id)).item;
+exports.get = async (user, id) => (await requireRecurso(user, repos.validaciones, id, 'validaciones:ver')).item;
 
 exports.remove = async (user, id) => {
-  await requireRecurso(user, repos.validaciones, id, SOLO_ADMIN_PROYECTO);
+  await requireRecurso(user, repos.validaciones, id, 'validaciones:eliminar');
   await repos.validaciones.remove(id);
 };

@@ -7,6 +7,10 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 // Mínimo 8 caracteres, al menos una letra y un número (máx. 72: límite de bcrypt).
 const PASSWORD_RE = /^(?=.*[A-Za-z])(?=.*\d).{8,72}$/;
 
+// Id de un rol (ADR-006): uno del sistema o el UUID de un rol creado.
+const ROL_RE = /^(admin_proyecto|qa|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
 // Acumula errores de validación por campo y lanza un 400 con todos juntos.
@@ -85,6 +89,15 @@ class Validator {
     return this.string(campo, { required, max: 64 });
   }
 
+  // Rol de un miembro: admin_proyecto, qa o el UUID de un rol (que el servicio comprueba que exista).
+  rolId(campo, { required = false } = {}) {
+    const raw = this.body[campo];
+    if (raw === undefined || raw === null || raw === '') return required ? this.fail(campo, 'Es obligatorio') : this;
+    if (typeof raw !== 'string' || !ROL_RE.test(raw)) return this.fail(campo, 'Rol inválido');
+    this.data[campo] = raw;
+    return this;
+  }
+
   // Lista de textos (p. ej. criterios de aceptación). Se descartan entradas vacías.
   stringArray(campo, { required = false, maxItems = 30, maxLength = 500 } = {}) {
     const raw = this.body[campo];
@@ -97,6 +110,17 @@ class Validator {
     if (raw.some((v) => typeof v !== "string")) return this.fail(campo, "Cada elemento debe ser texto");
     if (raw.some((v) => v.trim().length > maxLength)) return this.fail(campo, `Cada elemento admite máximo ${maxLength} caracteres`);
     this.data[campo] = raw.map((v) => v.trim()).filter(Boolean);
+    return this;
+  }
+
+  // Lista de ids (UUID), p. ej. imágenes adjuntas. Con un texto suelto valida un solo id.
+  idArray(campo, { required = false, maxItems = 10 } = {}) {
+    const raw = this.body[campo];
+    if (raw === undefined || raw === null) return required ? this.fail(campo, 'Es obligatorio') : this;
+    const lista = Array.isArray(raw) ? raw : [raw];
+    if (lista.length > maxItems) return this.fail(campo, `Máximo ${maxItems} elementos`);
+    if (lista.some((v) => typeof v !== 'string' || !UUID_RE.test(v))) return this.fail(campo, 'Identificador inválido');
+    this.data[campo] = Array.isArray(raw) ? lista : raw;
     return this;
   }
 

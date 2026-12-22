@@ -18,7 +18,7 @@ Multi-tenant en modelo **pool**: todos los proyectos comparten las mismas tablas
   defectos, validaciones) y tiene un índice `proyectoId-index` para consultarlo sin `Scan`.
 - La pertenencia vive en `ProyectoMiembros` (clave `proyectoId` + `usuarioId`, índice por usuario).
 - **Roles globales:** `admin` (administrador de plataforma) y `qa` (cualquier otra cuenta).
-- **Roles por proyecto:** `admin_proyecto` y `qa`.
+- **Roles por proyecto:** `admin_proyecto` y `qa`. Desde [ADR-006](ADR-006-rbac-permisos-sincronizados.md) son roles del sistema dentro de un RBAC con roles configurables.
 - **Un solo administrador de plataforma** (el de la seed, `ADMIN_EMAIL`). Por la API no se crean
   más ni se cambia el rol global: `POST /usuarios` recibe el tipo de cuenta dentro de un proyecto
   (`admin_proyecto`, que exige `proyectoId`, o `qa`, con proyecto opcional) y crea la cuenta con

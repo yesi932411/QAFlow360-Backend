@@ -5,6 +5,7 @@ const repos = require('../repositories');
 const { requireProyecto, requireRecurso } = require('./access.service');
 const versiones = require('./versiones.service');
 const codigos = require('./codigos.service');
+const imagenes = require('./imagenes.service');
 const AppError = require('../utils/AppError');
 
 const now = () => new Date().toISOString();
@@ -13,8 +14,8 @@ const autor = (user) => ({ id: user.sub, nombre: user.nombre });
 
 exports.list = async (user, { proyectoId, casoPruebaId, versionId }) => {
   let pid = proyectoId;
-  if (casoPruebaId) pid = (await requireRecurso(user, repos.casos, casoPruebaId)).item.proyectoId;
-  else await requireProyecto(user, proyectoId);
+  if (casoPruebaId) pid = (await requireRecurso(user, repos.casos, casoPruebaId, 'casos:ver')).item.proyectoId;
+  else await requireProyecto(user, proyectoId, 'casos:ver');
   const items = casoPruebaId
     ? await repos.ejecuciones.findBy('casoPruebaId', casoPruebaId)
     : await repos.ejecuciones.findBy('proyectoId', pid);
@@ -22,7 +23,7 @@ exports.list = async (user, { proyectoId, casoPruebaId, versionId }) => {
 };
 
 exports.get = async (user, id) => {
-  const { item } = await requireRecurso(user, repos.ejecuciones, id);
+  const { item } = await requireRecurso(user, repos.ejecuciones, id, 'casos:ver');
   const [evidencias, defectos, caso] = await Promise.all([
     repos.evidencias.findBy('ejecucionId', id),
     repos.defectos.findBy('ejecucionId', id),
@@ -41,8 +42,9 @@ exports.get = async (user, id) => {
 exports.create = async (user, data) => {
   const caso = await repos.casos.get(data.casoPruebaId);
   if (!caso) throw AppError.badRequest('Datos inválidos', [{ campo: 'casoPruebaId', mensaje: 'El caso de prueba no existe' }]);
-  await requireProyecto(user, caso.proyectoId);
+  await requireProyecto(user, caso.proyectoId, 'ejecuciones:registrar');
   await versiones.assertDelProyecto(data.versionId, caso.proyectoId);
+  const idsImagenes = await imagenes.asegurar(data.imagenes, caso.proyectoId);
 
   const t = now();
   const ejecucion = await repos.ejecuciones.put({
@@ -59,17 +61,19 @@ exports.create = async (user, data) => {
     creadoEn: t,
   });
 
-  if (data.evidencia) {
-    await repos.evidencias.put({
-      id: crypto.randomUUID(),
-      proyectoId: caso.proyectoId,
-      ejecucionId: ejecucion.id,
-      tipo: 'texto',
-      contenido: data.evidencia,
-      creadoPor: autor(user),
-      creadoEn: t,
-    });
-  }
+  // Evidencias del mismo registro: el texto y las imágenes pegadas en el formulario.
+  const evidencias = [
+    ...(data.evidencia ? [{ tipo: 'texto', contenido: data.evidencia }] : []),
+    ...idsImagenes.map((id) => ({ tipo: 'imagen', contenido: id })),
+  ];
+  await Promise.all(evidencias.map((ev) => repos.evidencias.put({
+    id: crypto.randomUUID(),
+    proyectoId: caso.proyectoId,
+    ejecucionId: ejecucion.id,
+    ...ev,
+    creadoPor: autor(user),
+    creadoEn: t,
+  })));
 
   let defectosCerrados = [];
   if (data.resultado === 'aprobado') {

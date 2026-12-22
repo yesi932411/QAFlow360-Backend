@@ -237,10 +237,14 @@ describe('M02–M06 · flujo completo con aislamiento por proyecto', () => {
       expect((await request(app).get(t(p1, '/casos'))).status).toBe(401);
     });
 
-    it('un recurso de otro proyecto responde 404 bajo un tenant ajeno, incluso al admin de plataforma', async () => {
-      expect((await request(app).get(t(p2, `/casos/${caso.id}`)).set(auth(admin))).status).toBe(404);
-      expect((await request(app).patch(t(p2, `/defectos/${defecto.id}`)).set(auth(admin)).send({ comentario: 'x' })).status).toBe(404);
-      expect((await request(app).get(t(p2, `/casos?requerimientoId=${hu.id}`)).set(auth(admin))).status).toBe(404);
+    it('un recurso de otro proyecto responde 404 bajo un tenant ajeno', async () => {
+      // ajeno es admin de p2: con todos los permisos allí, los recursos de p1 no existen para él.
+      expect((await request(app).get(t(p2, `/casos/${caso.id}`)).set(auth(ajeno))).status).toBe(404);
+      expect((await request(app).patch(t(p2, `/defectos/${defecto.id}`)).set(auth(ajeno)).send({ comentario: 'x' })).status).toBe(404);
+      expect((await request(app).get(t(p2, `/casos?requerimientoId=${hu.id}`)).set(auth(ajeno))).status).toBe(404);
+      // El admin de plataforma no entra a los módulos de calidad: 403 en la ruta, exista o no el recurso.
+      expect((await request(app).get(t(p2, `/casos/${caso.id}`)).set(auth(admin))).status).toBe(403);
+      expect((await request(app).get(t(p2, '/casos/no-existe')).set(auth(admin))).status).toBe(403);
       expect((await request(app).get(t(p1, `/casos/${caso.id}`)).set(auth(qaP1))).status).toBe(200);
     });
 

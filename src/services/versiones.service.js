@@ -2,7 +2,7 @@
 
 const crypto = require('node:crypto');
 const repos = require('../repositories');
-const { requireProyecto, requireRecurso, SOLO_ADMIN_PROYECTO } = require('./access.service');
+const { requireProyecto, requireRecurso } = require('./access.service');
 const AppError = require('../utils/AppError');
 
 const now = () => new Date().toISOString();
@@ -15,7 +15,7 @@ exports.list = async (user, proyectoId) => {
 exports.get = async (user, id) => (await requireRecurso(user, repos.versiones, id)).item;
 
 exports.create = async (user, data) => {
-  await requireProyecto(user, data.proyectoId, SOLO_ADMIN_PROYECTO);
+  await requireProyecto(user, data.proyectoId, 'versiones:crear');
   const t = now();
   return repos.versiones.put({
     id: crypto.randomUUID(),
@@ -31,12 +31,12 @@ exports.create = async (user, data) => {
 };
 
 exports.update = async (user, id, data) => {
-  await requireRecurso(user, repos.versiones, id, SOLO_ADMIN_PROYECTO);
+  await requireRecurso(user, repos.versiones, id, 'versiones:editar');
   return repos.versiones.update(id, { ...data, actualizadoEn: now() });
 };
 
 exports.remove = async (user, id) => {
-  await requireRecurso(user, repos.versiones, id, SOLO_ADMIN_PROYECTO);
+  await requireRecurso(user, repos.versiones, id, 'versiones:eliminar');
   const [conEjecuciones, conHistorias] = await Promise.all([
     repos.ejecuciones.existsBy('versionId', id),
     repos.requerimientos.existsBy('versionId', id),

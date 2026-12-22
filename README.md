@@ -14,6 +14,7 @@ El frontend vive en su propio repositorio (`QAFlow360-Frontend`). La documentaci
 | Runtime | Node.js 26 LTS (Lambda `nodejs26.x`) |
 | Framework | Express 5 |
 | Persistencia | Amazon DynamoDB (DynamoDB Local en desarrollo) |
+| Imágenes | Amazon S3 (S3Mock en desarrollo) |
 | Seguridad | JWT, bcryptjs, helmet, CORS restringido, rate limit |
 | Despliegue | Imagen de contenedor en AWS Lambda (ECR + Lambda Web Adapter) detrás de API Gateway HTTP API |
 | Pruebas | Jest, Supertest, Postman |
@@ -34,6 +35,7 @@ src/
 ├── server.js      entrada local / contenedor
 └── handler.js     entrada AWS Lambda
 scripts/create-tables.js   crea tablas e índices en DynamoDB Local
+scripts/create-bucket.js   crea el bucket de imágenes en S3Mock (en AWS solo lo verifica)
 tests/
 ├── unit/          Jest
 ├── integration/   Jest + Supertest
@@ -48,7 +50,7 @@ docs/
 
 1. Copiar `.env.example` a `.env` y definir `JWT_SECRET`.
 2. Levantar el entorno con `docker compose up --build` (ver sección Contenedores).
-3. Las tablas las crea el servicio `migrations` automáticamente.
+3. Las tablas y el catálogo de permisos los crea el servicio `migrations` automáticamente.
 
 | Script | Uso |
 | --- | --- |
@@ -70,14 +72,47 @@ Base `/api/v1`. Disponible hoy:
 | GET, POST, PATCH | `/usuarios` | M01, solo admin de plataforma |
 | GET, POST | `/proyectos` | M02, listar los proyectos del usuario y crear (admin) |
 | GET | `/plataforma/resumen` | M06, tablero del admin de plataforma: cifras agregadas |
+| GET | `/permisos` | RBAC: catálogo de permisos (sincronizado desde los endpoints) |
+| CRUD | `/roles` | RBAC: roles del sistema y globales, solo admin de plataforma |
+| CRUD | `/t/{slug}/roles` | RBAC: roles del proyecto (sistema + globales + propios), con tope |
 | GET, PATCH, DELETE | `/t/{slug}` | M02, el proyecto (tenant) |
 | CRUD | `/t/{slug}/miembros`, `/versiones`, `/requerimientos` | M02 |
-| CRUD | `/t/{slug}/casos`, `/ejecuciones` (sin editar ni borrar), `/evidencias` | M03 |
+| CRUD | `/t/{slug}/casos`, `/ejecuciones` (sin editar ni borrar), `/evidencias` (texto, enlace o imagen) | M03 |
+| POST, GET | `/t/{slug}/imagenes`, `/imagenes/{id}` | M03/M04: subir una captura (multipart, campo `imagen`) y verla, en S3 |
 | CRUD | `/t/{slug}/defectos` | M04 |
+| POST | `/t/{slug}/defectos/{id}/reprueba` | M04: reprueba de un defecto resuelto (aprobada lo cierra, fallida lo reabre) |
 | POST, GET, DELETE | `/t/{slug}/validaciones` (`/columnas`, `/comparar`) | M05 |
 | GET | `/t/{slug}/trazabilidad`, `/resumen`, `/versiones/{id}/quality-gate` | M06 |
 
 Multi-tenant por proyecto: todo lo de un proyecto vive bajo `/t/{slug}` (ver [ADR-004](docs/architecture/ADR-004-aislamiento-por-proyecto.md)).
+
+### Roles y permisos (RBAC)
+
+Cada miembro tiene un rol en el proyecto y cada rol, permisos `modulo:accion` (ver
+[ADR-006](docs/architecture/ADR-006-rbac-permisos-sincronizados.md)). Los permisos **no se escriben a
+mano**: cada ruta de `/t/{slug}` los declara con `permiso(...)` y la sincronización los lee y los
+guarda en la tabla `Permisos`:
+
+```bash
+docker compose exec web npm run permisos:sync   # a mano; también corre en db:migrate (al levantar Docker)
+```
+
+Un permiso nuevo solo lo tiene el admin del proyecto hasta que se asigne a otros roles; uno que ya no
+declara ningún endpoint se borra también de los roles. El admin del proyecto es fijo (todos los
+permisos); los permisos de QA los edita el admin de plataforma; los roles nuevos pueden ser globales o
+de un proyecto, y nadie otorga permisos que él mismo no tiene.
+
+### Imágenes, reprueba y "pendiente de reprueba"
+
+- Las capturas se suben primero a `POST /t/{slug}/imagenes` y luego se envían sus `id` en
+  `imagenes: [...]` de una ejecución, de un defecto o de una reprueba. El archivo va a S3 y la tabla
+  `Imagenes` guarda los metadatos. Solo se aceptan PNG, JPG, GIF o WEBP (por firma), de máximo 4 MB
+  ([ADR-007](docs/architecture/ADR-007-imagenes-en-s3.md)).
+- Un caso cuya última ejecución falló y cuyos defectos ya están resueltos llega con
+  `pendienteReprueba: true`. La ejecución fallida no cambia: es historial.
+- `POST /t/{slug}/defectos/{id}/reprueba` registra la reprueba de un defecto resuelto, con el
+  permiso `ejecuciones:registrar`. Aprobada, el defecto se cierra solo; fallida, se reabre con una
+  nota en el historial.
 
 Formato de error: `{ "error": { "code": "NOT_FOUND", "message": "..." } }`. Contrato completo en [docs/api/openapi.yaml](docs/api/openapi.yaml).
 
@@ -96,6 +131,10 @@ Una tabla por entidad, clave primaria `id`, GSI por entidad padre. Nombre real =
 | Ejecuciones | casoPruebaId, versionId |
 | Defectos | ejecucionId |
 | Validaciones | proyectoId |
+| Imagenes | proyectoId (el archivo vive en S3) |
+| ProyectoMiembros | usuarioId (clave `proyectoId` + `usuarioId`; `rol` = id del rol) |
+| Roles | proyectoId (`_global` para los globales) |
+| Permisos | — (clave `clave`, catálogo sincronizado) |
 
 ## Contenedores
 
@@ -112,7 +151,8 @@ El [compose.yaml](compose.yaml) levanta el entorno local completo. Debe levantar
 | Servicio | Puerto en el equipo | Función |
 | --- | --- | --- |
 | `db` | 8100 (interno 8000) | DynamoDB Local con volumen persistente `db-data` |
-| `migrations` | — | Crea tablas e índices en cada `up` (idempotente) y se apaga |
+| `s3` | 9090 | S3Mock: imágenes de evidencias y defectos, con volumen persistente `s3-data` |
+| `migrations` | — | Crea tablas e índices y el bucket, sincroniza los permisos del RBAC y corre la seed en cada `up` (idempotente) y se apaga |
 | `web` | 8000 | API con nodemon; alias `api` en `qaflow360-net` |
 | `test` | — | Pruebas bajo demanda |
 | `gateway` | 8080 | Nginx: `/api` a la API y `/` al frontend (alias `frontend`) |
@@ -158,6 +198,8 @@ Amplify Hosting (frontend) → API Gateway HTTP API → Lambda (imagen `producti
 - [ADR-003](docs/architecture/ADR-003-lambda-imagen-contenedor.md): despliegue como imagen de contenedor con Web Adapter.
 - [ADR-004](docs/architecture/ADR-004-aislamiento-por-proyecto.md): aislamiento por proyecto (multi-tenant pool, tenant = proyecto) y roles.
 - [ADR-005](docs/architecture/ADR-005-reglas-de-negocio.md): auditor, flujo de defectos, comparador Excel y Quality Gate.
+- [ADR-006](docs/architecture/ADR-006-rbac-permisos-sincronizados.md): RBAC por proyecto con permisos sincronizados desde los endpoints.
+- [ADR-007](docs/architecture/ADR-007-imagenes-en-s3.md): imágenes de evidencias y defectos en S3, servidas por la API.
 
 ## Seguridad
 

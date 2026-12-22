@@ -4,4 +4,5 @@
 const serverlessExpress = require('@codegenie/serverless-express');
 const app = require('./app');
 
-exports.handler = serverlessExpress({ app });
+// Las imágenes (GET /t/{slug}/imagenes/{id}) viajan en base64 por API Gateway.
+exports.handler = serverlessExpress({ app, binarySettings: { contentTypes: ['image/*'] } });

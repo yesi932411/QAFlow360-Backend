@@ -27,6 +27,12 @@ const config = {
     endpoint: process.env.DYNAMODB_ENDPOINT || undefined,
     tablePrefix: process.env.TABLE_PREFIX || 'qaflow-dev-',
   },
+  // Imágenes de evidencias y defectos (S3). En local, S3Mock (S3_ENDPOINT); en AWS, el bucket real con IAM.
+  storage: {
+    bucket: process.env.S3_BUCKET || 'qaflow-dev-imagenes',
+    endpoint: process.env.S3_ENDPOINT || undefined,
+    region: process.env.AWS_REGION || 'us-east-1',
+  },
   security: {
     // Costo de bcrypt: 10 en uso normal; las pruebas usan un valor bajo para ir rápido.
     bcryptRounds: Number(process.env.BCRYPT_ROUNDS) || 10,
@@ -34,6 +40,8 @@ const config = {
   },
   limits: {
     jsonBody: process.env.JSON_BODY_LIMIT || '1mb',
+    // Tope por imagen: con la codificación base64 de API Gateway queda bajo los 6 MB de Lambda.
+    imagenBytes: Number(process.env.IMAGEN_MAX_BYTES) || 4 * 1024 * 1024,
     rateWindowMs: Number(process.env.RATE_WINDOW_MS) || 15 * 60 * 1000,
     rateMax: Number(process.env.RATE_MAX) || 300,
   },

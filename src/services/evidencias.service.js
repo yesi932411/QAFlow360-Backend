@@ -2,15 +2,18 @@
 
 const crypto = require('node:crypto');
 const repos = require('../repositories');
-const { requireRecurso, SOLO_ADMIN_PROYECTO } = require('./access.service');
+const { requireRecurso } = require('./access.service');
+const imagenes = require('./imagenes.service');
 
 exports.list = async (user, ejecucionId) => {
-  await requireRecurso(user, repos.ejecuciones, ejecucionId);
+  await requireRecurso(user, repos.ejecuciones, ejecucionId, 'casos:ver');
   return (await repos.evidencias.findBy('ejecucionId', ejecucionId)).sort((a, b) => a.creadoEn.localeCompare(b.creadoEn));
 };
 
 exports.create = async (user, data) => {
-  const { item: ejecucion } = await requireRecurso(user, repos.ejecuciones, data.ejecucionId);
+  const { item: ejecucion } = await requireRecurso(user, repos.ejecuciones, data.ejecucionId, 'evidencias:agregar');
+  // Evidencia de imagen: el contenido es el id de una imagen ya subida al proyecto.
+  if (data.tipo === 'imagen') await imagenes.asegurar([data.contenido], ejecucion.proyectoId);
   return repos.evidencias.put({
     id: crypto.randomUUID(),
     proyectoId: ejecucion.proyectoId,
@@ -23,6 +26,7 @@ exports.create = async (user, data) => {
 };
 
 exports.remove = async (user, id) => {
-  await requireRecurso(user, repos.evidencias, id, SOLO_ADMIN_PROYECTO);
+  const { item } = await requireRecurso(user, repos.evidencias, id, 'evidencias:eliminar');
   await repos.evidencias.remove(id);
+  if (item.tipo === 'imagen') await imagenes.eliminar(item.contenido);
 };

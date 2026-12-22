@@ -13,16 +13,22 @@ const definitions = {
   proyectos: { name: 'Proyectos', indexes: ['responsableId'] },
   // Unicidad del slug (tenant en la URL /t/{slug}): una fila por slug, como UsuariosCorreos.
   slugs: { name: 'ProyectosSlugs', key: 'slug', indexes: [] },
-  // Membresía y rol dentro de cada proyecto (admin_proyecto | qa).
+  // Membresía y rol dentro de cada proyecto (id de un rol: admin_proyecto, qa o uno de Roles).
   proyectoMiembros: { name: 'ProyectoMiembros', key: 'proyectoId', sortKey: 'usuarioId', indexes: ['usuarioId'] },
   versiones: { name: 'Versiones', indexes: ['proyectoId'] },
   requerimientos: { name: 'Requerimientos', indexes: ['proyectoId', 'versionId'] },
   casosPrueba: { name: 'CasosPrueba', indexes: ['requerimientoId', 'proyectoId'] },
   ejecuciones: { name: 'Ejecuciones', indexes: ['casoPruebaId', 'versionId', 'proyectoId'] },
   defectos: { name: 'Defectos', indexes: ['ejecucionId', 'proyectoId', 'casoPruebaId'] },
-  // Ejecución 1:N Evidencias (texto o enlace).
+  // Ejecución 1:N Evidencias (texto, enlace o imagen).
   evidencias: { name: 'Evidencias', indexes: ['ejecucionId', 'proyectoId'] },
   validaciones: { name: 'Validaciones', indexes: ['proyectoId'] },
+  // Metadatos de las imágenes (el archivo vive en S3): evidencias tipo "imagen" y defectos.
+  imagenes: { name: 'Imagenes', indexes: ['proyectoId'] },
+  // RBAC (ADR-006): roles globales (proyectoId = '_global') y de cada proyecto.
+  roles: { name: 'Roles', indexes: ['proyectoId'] },
+  // Catálogo de permisos sincronizado desde los endpoints (npm run permisos:sync).
+  permisos: { name: 'Permisos', key: 'clave', indexes: [] },
 };
 
 const tableName = (key) => `${tablePrefix}${definitions[key].name}`;

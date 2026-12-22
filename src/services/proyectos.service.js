@@ -7,16 +7,18 @@ const { tableName } = require('../config/tables');
 const repos = require('../repositories');
 const usuariosRepo = require('../repositories/usuarios.repository');
 const usuariosService = require('./usuarios.service');
-const { requireProyecto, VER_PROYECTO, GESTION, SOLO_PLATAFORMA } = require('./access.service');
+const { requireProyecto, permisosEn, VER_PROYECTO, ELIMINAR_PROYECTO } = require('./access.service');
+const roles = require('./roles.service');
 const { CONTADORES_INICIALES } = require('./codigos.service');
 const AppError = require('../utils/AppError');
 const { ROLES, ROLES_PROYECTO } = require('../utils/roles');
 const { slugify } = require('../utils/slug');
 
 const now = () => new Date().toISOString();
-const publico = (p, rol) => {
+// acceso = { rol, rolNombre, permisos } del usuario en el proyecto (el front arma el menú con ellos).
+const publico = (p, acceso) => {
   const { contadores, ...rest } = p;
-  return { ...rest, ...(rol ? { miRol: rol } : {}) };
+  return acceso ? { ...rest, miRol: acceso.rol, miRolNombre: acceso.rolNombre, misPermisos: acceso.permisos } : rest;
 };
 
 // El administrador de plataforma gobierna los proyectos pero no participa en ellos:
@@ -79,18 +81,19 @@ exports.asegurarSlugs = async (log = () => {}) => {
 exports.list = async (user) => {
   let lista;
   if (user.rol === ROLES.ADMIN) {
-    lista = (await repos.proyectos.listAll()).map((p) => publico(p, ROLES.ADMIN));
+    const acceso = await permisosEn(user, null);
+    lista = (await repos.proyectos.listAll()).map((p) => publico(p, acceso));
   } else {
     const membresias = await repos.miembros.findBy('usuarioId', user.sub);
-    const rolPor = Object.fromEntries(membresias.map((m) => [m.proyectoId, m.rol]));
-    lista = (await repos.proyectos.batchGet(Object.keys(rolPor))).map((p) => publico(p, rolPor[p.id]));
+    const proyectos = await repos.proyectos.batchGet(membresias.map((m) => m.proyectoId));
+    lista = await Promise.all(proyectos.map(async (p) => publico(p, await permisosEn(user, p.id))));
   }
   return lista.sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'));
 };
 
 exports.get = async (user, id) => {
-  const { proyecto, rol } = await requireProyecto(user, id, VER_PROYECTO);
-  return publico(proyecto, rol);
+  const { proyecto, ...acceso } = await requireProyecto(user, id, VER_PROYECTO);
+  return publico(proyecto, acceso);
 };
 
 // Solo el admin de plataforma crea proyectos (ruta protegida por rol global).
@@ -110,19 +113,23 @@ exports.create = async (user, data) => {
   proyecto.slug = await conSlugUnico(proyecto.nombre, proyecto.id, (slug) => ({
     Put: { TableName: tableName('proyectos'), Item: { ...proyecto, slug }, ConditionExpression: 'attribute_not_exists(id)' },
   }));
-  return publico(proyecto, ROLES.ADMIN);
+  return publico(proyecto, await permisosEn(user, proyecto.id));
 };
 
 exports.update = async (user, id, data) => {
-  const { rol } = await requireProyecto(user, id, GESTION);
-  if (data.responsableId) await asegurarAdminProyecto(id, data.responsableId, user);
+  const { proyecto, ...acceso } = await requireProyecto(user, id, 'proyecto:editar');
+  // Cambiar el líder es asignar el rol admin del proyecto: solo un líder (o el de plataforma).
+  if (data.responsableId && data.responsableId !== proyecto.responsableId) {
+    if (!roles.asignable(acceso, roles.ADMIN_PROYECTO)) throw AppError.forbidden('Solo un admin del proyecto puede cambiar su líder');
+    await asegurarAdminProyecto(id, data.responsableId, user);
+  }
   const actualizado = await repos.proyectos.update(id, { ...data, actualizadoEn: now() });
-  return publico(actualizado, rol);
+  return publico(actualizado, acceso);
 };
 
 // RF02 / API04 / API10: solo se elimina un proyecto sin versiones ni historias (si no, 409).
 exports.remove = async (user, id) => {
-  const { proyecto } = await requireProyecto(user, id, SOLO_PLATAFORMA);
+  const { proyecto } = await requireProyecto(user, id, ELIMINAR_PROYECTO);
   const [conVersiones, conHistorias] = await Promise.all([
     repos.versiones.existsBy('proyectoId', id),
     repos.requerimientos.existsBy('proyectoId', id),
@@ -138,18 +145,36 @@ exports.remove = async (user, id) => {
 exports.listMiembros = async (user, proyectoId) => {
   await requireProyecto(user, proyectoId, VER_PROYECTO);
   const miembros = await repos.miembros.findByPartition(proyectoId);
+  const nombres = await roles.nombres(miembros.map((m) => m.rol));
   const usuarios = Object.fromEntries((await Promise.all(miembros.map((m) => usuariosRepo.findById(m.usuarioId))))
     .filter(Boolean).map((u) => [u.id, usuariosService.toPublic(u)]));
   return miembros
     .filter((m) => usuarios[m.usuarioId])
-    .map((m) => ({ ...usuarios[m.usuarioId], rolProyecto: m.rol, agregadoEn: m.agregadoEn }))
+    .map((m) => ({ ...usuarios[m.usuarioId], rolProyecto: m.rol, rolNombre: nombres[m.rol] || m.rol, agregadoEn: m.agregadoEn }))
     .sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'));
 };
 
-// El admin del proyecto (o el de plataforma) agrega una cuenta existente o crea una nueva
-// (rol global qa) para el proyecto.
+// Rol que se va a asignar: debe existir en el proyecto y estar dentro del tope de quien asigna.
+async function rolAsignable(acceso, proyectoId, rolId) {
+  const rol = await roles.resolver(rolId, proyectoId);
+  if (!rol) throw AppError.badRequest('Datos inválidos', [{ campo: 'rol', mensaje: 'El rol no existe en este proyecto' }]);
+  if (!roles.asignable(acceso, rol)) throw AppError.forbidden(`No puedes asignar el rol "${rol.nombre}": tiene permisos que tú no tienes`);
+  return rol;
+}
+
+// Un miembro cuyo rol tiene permisos que quien actúa no tiene, no se modifica ni se quita.
+async function exigirSobreMiembro(acceso, proyectoId, actual) {
+  const rol = await roles.resolver(actual.rol, proyectoId);
+  if (rol && !roles.asignable(acceso, rol)) {
+    throw AppError.forbidden(`No puedes modificar a un miembro con el rol "${rol.nombre}": tiene permisos que tú no tienes`);
+  }
+}
+
+// Quien tenga miembros:gestionar agrega una cuenta existente o crea una nueva (rol global qa)
+// para el proyecto, con un rol dentro de su tope.
 exports.addMiembro = async (user, proyectoId, data) => {
-  await requireProyecto(user, proyectoId, GESTION);
+  const acceso = await requireProyecto(user, proyectoId, 'miembros:gestionar');
+  const rol = await rolAsignable(acceso, proyectoId, data.rol);
   let usuario = await usuariosRepo.findByCorreo(data.correo);
   let creado = false;
   if (usuario?.rol === ROLES.ADMIN) throw AppError.badRequest('Datos inválidos', [{ campo: 'correo', mensaje: NO_PARTICIPA }]);
@@ -166,7 +191,7 @@ exports.addMiembro = async (user, proyectoId, data) => {
   if (await repos.miembros.get({ proyectoId, usuarioId: usuario.id })) throw AppError.conflict('El usuario ya es miembro del proyecto');
   const m = { proyectoId, usuarioId: usuario.id, rol: data.rol, agregadoPor: user.sub, agregadoEn: now() };
   await repos.miembros.put(m);
-  return { ...usuariosService.toPublic(usuario), rolProyecto: m.rol, agregadoEn: m.agregadoEn, cuentaCreada: creado };
+  return { ...usuariosService.toPublic(usuario), rolProyecto: m.rol, rolNombre: rol.nombre, agregadoEn: m.agregadoEn, cuentaCreada: creado };
 };
 
 async function protegerUltimoAdmin(proyectoId, usuarioId) {
@@ -178,16 +203,19 @@ async function protegerUltimoAdmin(proyectoId, usuarioId) {
 }
 
 exports.updateMiembro = async (user, proyectoId, usuarioId, { rol }) => {
-  await requireProyecto(user, proyectoId, GESTION);
+  const acceso = await requireProyecto(user, proyectoId, 'miembros:gestionar');
   const actual = await repos.miembros.getOrFail({ proyectoId, usuarioId });
+  await exigirSobreMiembro(acceso, proyectoId, actual);
+  const nuevo = await rolAsignable(acceso, proyectoId, rol);
   if (actual.rol === ROLES_PROYECTO.ADMIN_PROYECTO && rol !== actual.rol) await protegerUltimoAdmin(proyectoId, usuarioId);
   const m = await repos.miembros.update({ proyectoId, usuarioId }, { rol });
-  return { usuarioId, rolProyecto: m.rol };
+  return { usuarioId, rolProyecto: m.rol, rolNombre: nuevo.nombre };
 };
 
 exports.removeMiembro = async (user, proyectoId, usuarioId) => {
-  await requireProyecto(user, proyectoId, GESTION);
+  const acceso = await requireProyecto(user, proyectoId, 'miembros:gestionar');
   const actual = await repos.miembros.getOrFail({ proyectoId, usuarioId });
+  await exigirSobreMiembro(acceso, proyectoId, actual);
   if (actual.rol === ROLES_PROYECTO.ADMIN_PROYECTO) await protegerUltimoAdmin(proyectoId, usuarioId);
   await repos.miembros.remove({ proyectoId, usuarioId });
 };
@@ -202,20 +230,24 @@ exports.crearCuenta = async (actor, { nombre, correo, password, rol, proyectoId 
   }
   const proyecto = proyectoId ? await repos.proyectos.get(proyectoId) : null;
   if (proyectoId && !proyecto) throw AppError.badRequest('Datos inválidos', [{ campo: 'proyectoId', mensaje: 'El proyecto no existe' }]);
+  // Al crear la cuenta solo se usan roles que valen en todos los proyectos (sistema o globales).
+  const info = await roles.resolver(rol, null);
+  if (!info) throw AppError.badRequest('Datos inválidos', [{ campo: 'rol', mensaje: 'El rol no existe' }]);
   const usuario = await usuariosService.create({ nombre, correo, password, rol: ROLES.QA });
   if (!proyecto) return { ...usuario, proyectos: [] };
   await repos.miembros.put({ proyectoId, usuarioId: usuario.id, rol, agregadoPor: actor.sub, agregadoEn: now() });
-  return { ...usuario, proyectos: [{ id: proyecto.id, slug: proyecto.slug, nombre: proyecto.nombre, rol }] };
+  return { ...usuario, proyectos: [{ id: proyecto.id, slug: proyecto.slug, nombre: proyecto.nombre, rol, rolNombre: info.nombre }] };
 };
 
 // Proyectos de cada cuenta (para la tabla de Usuarios).
 exports.proyectosDe = async (usuarioIds) => {
   const membresias = (await Promise.all(usuarioIds.map((id) => repos.miembros.findBy('usuarioId', id)))).flat();
   const proyectos = Object.fromEntries((await repos.proyectos.batchGet(membresias.map((m) => m.proyectoId))).map((p) => [p.id, p]));
+  const nombres = await roles.nombres(membresias.map((m) => m.rol));
   const por = Object.fromEntries(usuarioIds.map((id) => [id, []]));
   membresias.filter((m) => proyectos[m.proyectoId]).forEach((m) => {
     const p = proyectos[m.proyectoId];
-    por[m.usuarioId].push({ id: p.id, slug: p.slug, nombre: p.nombre, rol: m.rol });
+    por[m.usuarioId].push({ id: p.id, slug: p.slug, nombre: p.nombre, rol: m.rol, rolNombre: nombres[m.rol] || m.rol });
   });
   Object.values(por).forEach((l) => l.sort((a, b) => a.nombre.localeCompare(b.nombre, 'es')));
   return por;

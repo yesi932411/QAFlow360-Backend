@@ -4,7 +4,7 @@
 const { validate } = require('../utils/validate');
 const AppError = require('../utils/AppError');
 const C = require('../utils/catalogos');
-const { ROLES_PROYECTO } = require('../utils/roles');
+const { MAX_IMAGENES } = C;
 
 const noVacio = (data) => {
   if (!Object.keys(data).length) throw AppError.badRequest('No hay campos para actualizar');
@@ -27,12 +27,13 @@ exports.proyecto = {
 exports.miembro = {
   add: (b) => validate(b).only(['correo', 'rol', 'nombre', 'password'])
     .email('correo', { required: true })
-    .oneOf('rol', Object.values(ROLES_PROYECTO), { required: true })
+    // Id de un rol del proyecto (admin_proyecto, qa, global o propio): el servicio lo resuelve.
+    .rolId('rol', { required: true })
     // Solo si la cuenta no existe: el admin del proyecto la crea (rol global qa).
     .string('nombre', { min: 2, max: 100 })
     .password('password')
     .result(),
-  update: (b) => validate(b).only(['rol']).oneOf('rol', Object.values(ROLES_PROYECTO), { required: true }).result(),
+  update: (b) => validate(b).only(['rol']).rolId('rol', { required: true }).result(),
 };
 
 exports.version = {
@@ -93,7 +94,7 @@ exports.caso = {
 };
 
 exports.ejecucion = {
-  create: (b) => validate(b).only(['casoPruebaId', 'versionId', 'resultado', 'fecha', 'observaciones', 'evidencia'])
+  create: (b) => validate(b).only(['casoPruebaId', 'versionId', 'resultado', 'fecha', 'observaciones', 'evidencia', 'imagenes'])
     .id('casoPruebaId', { required: true })
     .id('versionId', { required: true })
     .oneOf('resultado', C.RESULTADOS, { required: true })
@@ -101,6 +102,8 @@ exports.ejecucion = {
     .string('observaciones', { max: 2000 })
     // Evidencia textual básica en el mismo registro (opcional).
     .string('evidencia', { max: 5000 })
+    // Imágenes pegadas (ids de POST /imagenes): quedan como evidencias de la ejecución.
+    .idArray('imagenes', { maxItems: MAX_IMAGENES })
     .result(),
 };
 
@@ -112,26 +115,37 @@ exports.evidencia = {
       .string('contenido', { required: true, max: 5000 })
       .result();
     if (data.tipo === 'enlace') validate({ contenido: data.contenido }).url('contenido', { required: true }).result();
+    if (data.tipo === 'imagen') validate({ contenido: data.contenido }).idArray('contenido').result();
     return data;
   },
 };
 
 exports.defecto = {
-  create: (b) => validate(b).only(['ejecucionId', 'titulo', 'descripcion', 'severidad', 'prioridad'])
+  create: (b) => validate(b).only(['ejecucionId', 'titulo', 'descripcion', 'severidad', 'prioridad', 'imagenes'])
     .id('ejecucionId', { required: true })
     .string('titulo', { required: true, min: 3, max: 150 })
     .string('descripcion', { max: 3000 })
     .oneOf('severidad', C.SEVERIDADES, { required: true })
     .oneOf('prioridad', C.PRIORIDADES, { required: true })
+    .idArray('imagenes', { maxItems: MAX_IMAGENES })
     .result(),
-  update: (b) => noVacio(validate(b).only(['titulo', 'descripcion', 'severidad', 'prioridad', 'estado', 'comentario'])
+  update: (b) => noVacio(validate(b).only(['titulo', 'descripcion', 'severidad', 'prioridad', 'estado', 'comentario', 'imagenes'])
     .string('titulo', { min: 3, max: 150 })
     .string('descripcion', { max: 3000 })
     .oneOf('severidad', C.SEVERIDADES)
     .oneOf('prioridad', C.PRIORIDADES)
     .oneOf('estado', C.ESTADOS_DEFECTO)
     .string('comentario', { max: 500 })
+    .idArray('imagenes', { maxItems: MAX_IMAGENES })
     .result()),
+  // Reprueba desde el defecto resuelto (la versión es opcional: por defecto, la del defecto).
+  reprueba: (b) => validate(b).only(['resultado', 'versionId', 'observaciones', 'evidencia', 'imagenes'])
+    .oneOf('resultado', ['aprobado', 'fallido'], { required: true })
+    .id('versionId')
+    .string('observaciones', { max: 2000 })
+    .string('evidencia', { max: 5000 })
+    .idArray('imagenes', { maxItems: MAX_IMAGENES })
+    .result(),
 };
 
 exports.comparacion = (b) => validate(b).only(['proyectoId', 'clave', 'casoPruebaId'])

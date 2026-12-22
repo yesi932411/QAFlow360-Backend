@@ -27,6 +27,7 @@ if (config.env !== 'test') {
   app.use(rateLimit({ windowMs: config.limits.rateWindowMs, limit: config.limits.rateMax, standardHeaders: 'draft-7', legacyHeaders: false }));
 }
 
+routes.prefijo = config.apiPrefix; // para la sincronización de permisos (routes/montar.js)
 app.use(config.apiPrefix, routes);
 
 app.use(notFound);

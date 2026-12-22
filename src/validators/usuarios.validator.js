@@ -1,17 +1,16 @@
 'use strict';
 
 const { validate } = require('../utils/validate');
-const { ROLES_PROYECTO } = require('../utils/roles');
 const AppError = require('../utils/AppError');
 
 // Solo existe un administrador de plataforma (el de la seed): por la API no se crean más.
-// rol = tipo de cuenta dentro de su proyecto: admin_proyecto (exige proyectoId) o qa.
+// rol = rol dentro de su proyecto: admin_proyecto (exige proyectoId), qa o un rol global (ADR-006).
 exports.create = (body) => validate(body)
   .only(['nombre', 'correo', 'password', 'rol', 'proyectoId'])
   .string('nombre', { required: true, min: 2, max: 100 })
   .email('correo', { required: true })
   .password('password', { required: true })
-  .oneOf('rol', Object.values(ROLES_PROYECTO), { required: true })
+  .rolId('rol', { required: true })
   .id('proyectoId')
   .result();
 

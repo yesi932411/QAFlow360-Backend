@@ -12,5 +12,8 @@ module.exports = {
   evidencias: createRepository('evidencias', { notFoundMessage: 'Evidencia no encontrada' }),
   defectos: createRepository('defectos', { notFoundMessage: 'Defecto no encontrado' }),
   validaciones: createRepository('validaciones', { notFoundMessage: 'Validación no encontrada' }),
+  imagenes: createRepository('imagenes', { notFoundMessage: 'Imagen no encontrada' }),
   slugs: createRepository('slugs', { notFoundMessage: 'Proyecto no encontrado' }),
+  roles: createRepository('roles', { notFoundMessage: 'Rol no encontrado' }),
+  permisos: createRepository('permisos', { notFoundMessage: 'Permiso no encontrado' }),
 };
