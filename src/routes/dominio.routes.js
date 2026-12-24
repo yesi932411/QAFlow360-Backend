@@ -14,6 +14,7 @@ const { tenant } = require('../middlewares/tenant');
 const { permiso } = require('../middlewares/permiso');
 const { dosExcel } = require('../middlewares/upload');
 const { unaImagen } = require('../middlewares/imagen');
+const { unDocumento } = require('../middlewares/documento');
 const { montar } = require('./montar');
 const { ROLES } = require('../utils/roles');
 
@@ -107,6 +108,13 @@ const defectos = crud(C.defectos, {
 // Reprueba desde un defecto resuelto: aprobada lo cierra, fallida lo reabre.
 defectos.post('/:id/reprueba', REGISTRAR_EJECUCION, C.defectos.reprueba);
 
+// Importar desde un documento (.md, .txt, .pdf, .xlsx, .csv): devuelve la vista previa, no guarda.
+// Pide el mismo permiso que crear lo que se importa.
+const importar = Router();
+importar.post('/historias', permiso('historias:crear'), unDocumento, C.importar('historias'));
+importar.post('/casos', permiso('casos:crear'), unDocumento, C.importar('casos'));
+importar.post('/ejecucion', REGISTRAR_EJECUCION, unDocumento, C.importar('ejecucion'));
+
 // M05 Comparador Excel (multipart/form-data)
 const validaciones = Router();
 validaciones.post('/columnas', COMPARAR, dosExcel, C.validaciones.columnas);
@@ -142,5 +150,6 @@ montar(proyecto, '/evidencias', evidencias);        // M03
 montar(proyecto, '/imagenes', imagenes);            // M03/M04
 montar(proyecto, '/defectos', defectos);            // M04
 montar(proyecto, '/validaciones', validaciones);    // M05
+montar(proyecto, '/importar', importar);            // M02/M03
 
 module.exports = { proyectos, plataforma, proyecto };

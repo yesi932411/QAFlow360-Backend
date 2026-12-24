@@ -15,6 +15,7 @@ El frontend vive en su propio repositorio (`QAFlow360-Frontend`). La documentaci
 | Framework | Express 5 |
 | Persistencia | Amazon DynamoDB (DynamoDB Local en desarrollo) |
 | Imágenes | Amazon S3 (S3Mock en desarrollo) |
+| Documentos | ExcelJS (Excel y comparador) y unpdf (texto de PDF, en un worker thread) |
 | Seguridad | JWT, bcryptjs, helmet, CORS restringido, rate limit |
 | Despliegue | Imagen de contenedor en AWS Lambda (ECR + Lambda Web Adapter) detrás de API Gateway HTTP API |
 | Pruebas | Jest, Supertest, Postman |
@@ -81,6 +82,7 @@ Base `/api/v1`. Disponible hoy:
 | POST, GET | `/t/{slug}/imagenes`, `/imagenes/{id}` | M03/M04: subir una captura (multipart, campo `imagen`) y verla, en S3 |
 | CRUD | `/t/{slug}/defectos` | M04 |
 | POST | `/t/{slug}/defectos/{id}/reprueba` | M04: reprueba de un defecto resuelto (aprobada lo cierra, fallida lo reabre) |
+| POST | `/t/{slug}/importar/historias`, `/casos`, `/ejecucion` | M02/M03: lee un documento (multipart, campo `archivo`) y devuelve la vista previa; no guarda |
 | POST, GET, DELETE | `/t/{slug}/validaciones` (`/columnas`, `/comparar`) | M05 |
 | GET | `/t/{slug}/trazabilidad`, `/resumen`, `/versiones/{id}/quality-gate` | M06 |
 
@@ -113,6 +115,15 @@ de un proyecto, y nadie otorga permisos que él mismo no tiene.
 - `POST /t/{slug}/defectos/{id}/reprueba` registra la reprueba de un defecto resuelto, con el
   permiso `ejecuciones:registrar`. Aprobada, el defecto se cierra solo; fallida, se reabre con una
   nota en el historial.
+
+### Importar desde un documento
+
+Los formularios de historia, caso y ejecución aceptan un archivo .md, .txt, .pdf, .xlsx o .csv con
+plantilla fija (las plantillas están en el Frontend, en `public/plantillas`). `POST /t/{slug}/importar/{tipo}`
+solo lee el archivo: devuelve los datos de cada elemento con sus errores, los avisos y los posibles
+duplicados, y el cliente guarda lo que se confirma con los endpoints de siempre. Pide el mismo permiso
+que crear lo que se importa; máximo 2 MB y 50 elementos
+([ADR-008](docs/architecture/ADR-008-importar-desde-documento.md)).
 
 Formato de error: `{ "error": { "code": "NOT_FOUND", "message": "..." } }`. Contrato completo en [docs/api/openapi.yaml](docs/api/openapi.yaml).
 
@@ -200,6 +211,7 @@ Amplify Hosting (frontend) → API Gateway HTTP API → Lambda (imagen `producti
 - [ADR-005](docs/architecture/ADR-005-reglas-de-negocio.md): auditor, flujo de defectos, comparador Excel y Quality Gate.
 - [ADR-006](docs/architecture/ADR-006-rbac-permisos-sincronizados.md): RBAC por proyecto con permisos sincronizados desde los endpoints.
 - [ADR-007](docs/architecture/ADR-007-imagenes-en-s3.md): imágenes de evidencias y defectos en S3, servidas por la API.
+- [ADR-008](docs/architecture/ADR-008-importar-desde-documento.md): importar historias, casos y ejecuciones desde un documento con plantilla fija.
 
 ## Seguridad
 

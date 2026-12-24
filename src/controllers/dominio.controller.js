@@ -15,6 +15,7 @@ const defectos = require('../services/defectos.service');
 const validaciones = require('../services/validaciones.service');
 const indicadores = require('../services/indicadores.service');
 const imagenes = require('../services/imagenes.service');
+const importador = require('../services/importador.service');
 
 const pid = (req) => req.tenant.proyecto.id;
 // Filtros de consulta + el proyecto del tenant (un proyectoId en la query se ignora).
@@ -102,6 +103,9 @@ exports.defectos = {
   remove: noContent((req) => defectos.remove(req.actor, req.params.id)),
   reprueba: created((req) => defectos.reprueba(req.actor, req.params.id, V.defecto.reprueba(req.body))),
 };
+
+// Importación desde un documento: solo lee y devuelve la vista previa (no guarda nada).
+exports.importar = (tipo) => ok((req) => importador.leer(req.actor, pid(req), tipo, req.documento));
 
 exports.validaciones = {
   columnas: ok((req) => validaciones.columnas(req.files)),
