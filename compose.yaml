@@ -10,6 +10,8 @@
 #   http://localhost:8080          gateway Nginx: /api → API, / → frontend
 #   http://localhost:8100          DynamoDB Local (AWS CLI / NoSQL Workbench)
 #   http://localhost:9090          S3Mock: imágenes de evidencias y defectos (S3 en AWS)
+#   http://localhost:4000          Cube Core: Playground + REST/GraphQL (modo dev)
+#   localhost:15432                Cube Core: SQL API (protocolo Postgres)
 #
 # La red qaflow360-net la crea este compose: levántalo antes que el del frontend.
 
@@ -166,6 +168,30 @@ services:
     networks:
       - default
       - qaflow360-net
+    restart: unless-stopped
+
+  # ---------- Cube Core: capa semántica / API analítica ----------
+  # Modo desarrollo: Playground y REST/GraphQL en :4000 (sin auth), SQL API (Postgres) en :15432.
+  # El modelo de datos va en ./cube/model (montado en /cube/conf/model).
+  # Falta configurar la fuente de datos (CUBEJS_DB_*).
+  cube:
+    image: cubejs/cube:v1.8.40
+    environment:
+      CUBEJS_DEV_MODE: "true"
+      CUBEJS_API_SECRET: ${CUBEJS_API_SECRET:-dev-cube-secret}
+      CUBEJS_PG_SQL_PORT: "15432"
+      # En local no levantamos Cube Store: caché y cola en memoria.
+      CUBEJS_CACHE_AND_QUEUE_DRIVER: memory
+    ports:
+      - "4000:4000"
+      - "15432:15432"
+    volumes:
+      - ./cube:/cube/conf
+    networks:
+      default:
+      qaflow360-net:
+        aliases:
+          - cube
     restart: unless-stopped
 
 networks:
