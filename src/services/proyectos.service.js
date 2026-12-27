@@ -1,9 +1,7 @@
 'use strict';
 
 const crypto = require('node:crypto');
-const { TransactWriteCommand } = require('@aws-sdk/lib-dynamodb');
-const { docClient } = require('../config/dynamodb');
-const { tableName } = require('../config/tables');
+const { UNIQUE_VIOLATION } = require('../config/db');
 const repos = require('../repositories');
 const usuariosRepo = require('../repositories/usuarios.repository');
 const usuariosService = require('./usuarios.service');
@@ -25,57 +23,37 @@ const publico = (p, acceso) => {
 // no puede ser su líder ni su miembro.
 const NO_PARTICIPA = 'El administrador de plataforma no puede ser líder ni miembro de un proyecto';
 
-async function asegurarAdminProyecto(proyectoId, usuarioId, actor) {
+// El líder debe ser una cuenta activa que no sea el admin de plataforma.
+async function validarResponsable(usuarioId) {
   const u = await usuariosRepo.findById(usuarioId);
   if (!u || !u.activo) throw AppError.badRequest('Datos inválidos', [{ campo: 'responsableId', mensaje: 'El usuario no existe o está inactivo' }]);
   if (u.rol === ROLES.ADMIN) throw AppError.badRequest('Datos inválidos', [{ campo: 'responsableId', mensaje: NO_PARTICIPA }]);
+}
+
+async function asegurarAdminProyecto(proyectoId, usuarioId, actor) {
+  await validarResponsable(usuarioId);
   await repos.miembros.put({ proyectoId, usuarioId, rol: ROLES_PROYECTO.ADMIN_PROYECTO, agregadoPor: actor.sub, agregadoEn: now() });
 }
 
 // ---------- Slug (tenant en la URL) ----------
 // Se deriva del nombre al crear y no cambia después (los enlaces nunca se rompen). Si ya existe,
 // se prueba con sufijo: proyecto-1, proyecto-1-2, proyecto-1-3...
-// La reserva del slug y la escritura del proyecto van en una sola transacción.
+// La unicidad la garantiza la base (proyectos_slug_key): si dos altas chocan, una reintenta.
 const MAX_INTENTOS = 50;
 
-async function conSlugUnico(nombre, proyectoId, escrituraProyecto) {
-  const base = slugify(nombre);
+async function insertarConSlugUnico(proyecto) {
+  const base = slugify(proyecto.nombre);
   for (let n = 1; n <= MAX_INTENTOS; n += 1) {
     const slug = n === 1 ? base : `${base}-${n}`;
     try {
-      await docClient.send(new TransactWriteCommand({
-        TransactItems: [
-          { Put: { TableName: tableName('slugs'), Item: { slug, proyectoId }, ConditionExpression: 'attribute_not_exists(slug)' } },
-          escrituraProyecto(slug),
-        ],
-      }));
-      return slug;
+      return await repos.proyectos.put({ ...proyecto, slug }, { ifNotExists: true });
     } catch (err) {
-      const razones = err.CancellationReasons || [];
-      if (err.name === 'TransactionCanceledException' && razones[0]?.Code === 'ConditionalCheckFailed') continue;
+      if (err.code === UNIQUE_VIOLATION && err.constraint === 'proyectos_slug_key') continue;
       throw err;
     }
   }
   throw AppError.conflict('No fue posible generar un identificador único para el proyecto');
 }
-
-// Migración: asigna slug a los proyectos creados antes de que existiera (idempotente).
-exports.asegurarSlugs = async (log = () => {}) => {
-  const sinSlug = (await repos.proyectos.listAll()).filter((p) => !p.slug)
-    .sort((a, b) => a.creadoEn.localeCompare(b.creadoEn));
-  for (const p of sinSlug) {
-    const slug = await conSlugUnico(p.nombre, p.id, (s) => ({
-      Update: {
-        TableName: tableName('proyectos'),
-        Key: { id: p.id },
-        UpdateExpression: 'SET slug = :s',
-        ConditionExpression: 'attribute_exists(id) AND attribute_not_exists(slug)',
-        ExpressionAttributeValues: { ':s': s },
-      },
-    }));
-    log(`+ slug ${slug} asignado a ${p.nombre}`);
-  }
-};
 
 // ---------- Proyectos ----------
 exports.list = async (user) => {
@@ -109,11 +87,11 @@ exports.create = async (user, data) => {
     creadoEn: t,
     actualizadoEn: t,
   };
-  if (data.responsableId) await asegurarAdminProyecto(proyecto.id, data.responsableId, user);
-  proyecto.slug = await conSlugUnico(proyecto.nombre, proyecto.id, (slug) => ({
-    Put: { TableName: tableName('proyectos'), Item: { ...proyecto, slug }, ConditionExpression: 'attribute_not_exists(id)' },
-  }));
-  return publico(proyecto, await permisosEn(user, proyecto.id));
+  // El líder se valida antes de crear el proyecto; su membresía, después (llave foránea).
+  if (data.responsableId) await validarResponsable(data.responsableId);
+  const creado = await insertarConSlugUnico(proyecto);
+  if (data.responsableId) await asegurarAdminProyecto(creado.id, data.responsableId, user);
+  return publico(creado, await permisosEn(user, creado.id));
 };
 
 exports.update = async (user, id, data) => {
@@ -129,7 +107,7 @@ exports.update = async (user, id, data) => {
 
 // RF02 / API04 / API10: solo se elimina un proyecto sin versiones ni historias (si no, 409).
 exports.remove = async (user, id) => {
-  const { proyecto } = await requireProyecto(user, id, ELIMINAR_PROYECTO);
+  await requireProyecto(user, id, ELIMINAR_PROYECTO);
   const [conVersiones, conHistorias] = await Promise.all([
     repos.versiones.existsBy('proyectoId', id),
     repos.requerimientos.existsBy('proyectoId', id),
@@ -138,7 +116,6 @@ exports.remove = async (user, id) => {
   const miembros = await repos.miembros.findByPartition(id);
   await Promise.all(miembros.map((m) => repos.miembros.remove({ proyectoId: id, usuarioId: m.usuarioId })));
   await repos.proyectos.remove(id);
-  if (proyecto.slug) await repos.slugs.remove(proyecto.slug);
 };
 
 // ---------- Miembros ----------

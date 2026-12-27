@@ -1,0 +1,6 @@
+# Configuración de actionlint (validador de workflows):
+#   docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:latest
+self-hosted-runner:
+  # Runner del servidor on-premise (deploy/onprem/README.md del Backend).
+  labels:
+    - qaflow-onprem

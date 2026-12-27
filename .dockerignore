@@ -18,6 +18,7 @@ coverage
 docs
 README.md
 tests/postman
+deploy
 Dockerfile
 .dockerignore
 compose*.yaml

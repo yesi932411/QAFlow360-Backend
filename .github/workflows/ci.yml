@@ -2,12 +2,13 @@
 #
 # Corre en cada push y pull request a develop y main (y a mano desde la pestaña Actions).
 #   1. lint      ESLint + npm audit (dependencias de producción, altas o críticas)
-#   2. test      las mismas pruebas que en local: docker compose run --rm test (con DynamoDB Local)
-#   3. image     construye la imagen de producción (la que irá a ECR/Lambda) y prueba /health
+#   2. test      las mismas pruebas que en local: docker compose run --rm test (con PostgreSQL)
+#   3. image     construye la imagen de producción (la que va a ECR) y, con ella, corre las migraciones
+#                contra un PostgreSQL nuevo y prueba /health/ready
+#   4. cd        solo en push a develop o main: llama a cd.yml (ECR → on-premise o AWS)
 #
-# No usa secretos: todo corre contra DynamoDB Local y con valores de prueba generados aquí.
-# El despliegue (CD) se agrega cuando existan los recursos de AWS; sus credenciales irán en
-# GitHub Secrets / OIDC, nunca en este archivo.
+# No usa secretos: todo corre contra PostgreSQL en Docker y con valores de prueba generados aquí.
+# El CD se autentica en AWS con OIDC (deploy/README.md), nunca con llaves en este archivo.
 
 name: CI
 
@@ -22,9 +23,11 @@ permissions:
   contents: read
 
 # Un push nuevo a la misma rama cancela la ejecución anterior.
+# En un pull request, un push nuevo cancela la ejecución anterior. En develop y main no: cancelar a mitad
+# de un despliegue dejaría el servidor a medias (las ejecuciones nuevas esperan su turno).
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   lint:
@@ -49,7 +52,7 @@ jobs:
         run: npm audit --omit=dev --audit-level=high
 
   test:
-    name: Pruebas (Jest + Supertest + DynamoDB Local)
+    name: Pruebas (Jest + Supertest + PostgreSQL)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -83,22 +86,40 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-      - name: Prueba de humo de /api/v1/health
+      - name: Prueba de humo (migraciones + /api/v1/health/ready)
         run: |
-          # Secreto de un solo uso para arrancar en modo producción (no se guarda en ningún lado).
-          JWT_SECRET="$(openssl rand -hex 32)"
-          docker run -d --name api -p 8000:8000 \
-            -e JWT_SECRET="$JWT_SECRET" \
-            -e ADMIN_EMAIL=ci@ci.qaflow360 -e ADMIN_PASSWORD=ci-clave-12345 \
-            -e AWS_REGION=us-east-1 -e TABLE_PREFIX=qaflow-ci- \
-            qaflow360-backend:ci
-          for i in $(seq 1 20); do
-            if curl -fsS http://localhost:8000/api/v1/health; then echo; exit 0; fi
+          set -euo pipefail
+          # Secretos de un solo uso para arrancar en modo producción (no se guardan en ningún lado).
+          JWT_SECRET="$(openssl rand -hex 32)"; PG="$(openssl rand -hex 16)"; CORE="$(openssl rand -hex 16)"
+          docker network create humo
+          docker run -d --name db --network humo -e POSTGRES_PASSWORD="$PG" -e POSTGRES_DB=qaflow postgres:18-alpine
+          docker run -d --name s3 --network humo adobe/s3mock:5.2.3
+          for _ in $(seq 1 30); do docker exec db pg_isready -h 127.0.0.1 -U postgres -d qaflow >/dev/null 2>&1 && break; sleep 1; done
+          for _ in $(seq 1 30); do docker exec s3 wget -q -O /dev/null http://localhost:9090/ && break; sleep 1; done
+          comun=(--network humo -e JWT_SECRET="$JWT_SECRET"
+            -e DATABASE_URL="postgres://qaflow_core:$CORE@db:5432/qaflow"
+            -e S3_ENDPOINT=http://s3:9090 -e S3_BUCKET=qaflow-ci -e AWS_ACCESS_KEY_ID=ci -e AWS_SECRET_ACCESS_KEY=ci)
+          # La misma imagen aplica las migraciones, como en el servidor y en AWS (incluye db/migrations).
+          docker run --rm "${comun[@]}" -e DATABASE_ADMIN_URL="postgres://postgres:$PG@db:5432/postgres" \
+            -e ADMIN_EMAIL=ci@ci.qaflow360 -e ADMIN_PASSWORD="$(openssl rand -hex 12)" \
+            qaflow360-backend:ci npm run db:migrate
+          docker run -d --name api -p 8000:8000 "${comun[@]}" qaflow360-backend:ci
+          for _ in $(seq 1 20); do
+            if curl -fsS http://localhost:8000/api/v1/health/ready; then echo; exit 0; fi
             sleep 1
           done
           docker logs api
           exit 1
 
-      - name: Detener contenedor
+      - name: Detener contenedores
         if: always()
-        run: docker rm -f api || true
+        run: docker rm -f api db s3 >/dev/null 2>&1 || true
+
+  cd:
+    name: Despliegue (CD)
+    needs: [lint, test, image]
+    if: github.event_name == 'push' && (github.ref_name == 'develop' || github.ref_name == 'main')
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/cd.yml

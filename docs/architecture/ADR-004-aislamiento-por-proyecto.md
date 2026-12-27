@@ -1,6 +1,6 @@
 # ADR-004 · Aislamiento por proyecto (multi-tenant modelo *pool*, tenant = proyecto)
 
-- **Estado:** aceptado
+- **Estado:** aceptado (persistencia actualizada por [ADR-009](ADR-009-postgresql-con-rls.md): PostgreSQL con RLS)
 - **Fecha:** 2026-12-20
 
 ## Contexto

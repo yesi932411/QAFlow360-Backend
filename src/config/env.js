@@ -21,11 +21,11 @@ const config = {
     issuer: 'qaflow360',
     audience: 'qaflow360-api',
   },
-  dynamo: {
-    region: process.env.AWS_REGION || 'us-east-1',
-    // Solo se define en desarrollo (DynamoDB Local). En Lambda queda vacío y se usa el endpoint real con IAM.
-    endpoint: process.env.DYNAMODB_ENDPOINT || undefined,
-    tablePrefix: process.env.TABLE_PREFIX || 'qaflow-dev-',
+  // PostgreSQL (ADR-009). La API se conecta con un usuario sin privilegios de dueño, para que el
+  // RLS le aplique; las migraciones usan DATABASE_ADMIN_URL (scripts/migrate.js).
+  db: {
+    url: process.env.DATABASE_URL || 'postgres://qaflow_core:core_dev@localhost:5433/qaflow',
+    poolMax: Number(process.env.DB_POOL_MAX) || 10,
   },
   // Imágenes de evidencias y defectos (S3). En local, S3Mock (S3_ENDPOINT); en AWS, el bucket real con IAM.
   storage: {
@@ -49,6 +49,9 @@ const config = {
 
 if (config.isProduction && (!config.jwt.secret || config.jwt.secret.length < 32)) {
   throw new Error('JWT_SECRET es obligatorio en producción y debe tener al menos 32 caracteres');
+}
+if (config.isProduction && !process.env.DATABASE_URL) {
+  throw new Error('DATABASE_URL es obligatoria en producción');
 }
 if (!config.jwt.secret) {
   config.jwt.secret = 'dev-only-insecure-secret-change-me-0000000000';

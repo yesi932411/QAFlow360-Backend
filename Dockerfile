@@ -4,7 +4,8 @@
 # Dockerfile multi-etapa:
 #   development → API con recarga automática (nodemon) para trabajar en local
 #   test        → ejecuta Jest + Supertest; si una prueba falla, la build falla
-#   production  → imagen liviana sin devDependencies; despliegue en AWS Lambda (imagen en ECR)
+#   production  → imagen liviana sin devDependencies (ECR). La misma imagen corre en AWS Lambda y en el
+#                 servidor on-premise (deploy/onprem), donde también aplica las migraciones
 #
 # Ejemplos:
 #   docker build --target development -t qaflow360-backend:dev .
@@ -59,7 +60,7 @@ ENV NODE_ENV=test
 COPY --chown=node:node . .
 # Durante la build corren las pruebas unitarias (no hay base de datos en la build).
 RUN npm run test:unit
-# Todas las pruebas (unitarias + integración con DynamoDB Local): docker compose run --rm test
+# Todas las pruebas (unitarias + integración con PostgreSQL): docker compose run --rm test
 CMD ["npm", "test"]
 
 # ---------- production ----------
@@ -68,6 +69,7 @@ CMD ["npm", "test"]
 # fuera de Lambda no interviene y la API funciona como un servidor HTTP normal.
 FROM base AS production
 ENV NODE_ENV=production \
+    NPM_CONFIG_UPDATE_NOTIFIER=false \
     AWS_LWA_PORT=8000 \
     AWS_LWA_READINESS_CHECK_PATH=/api/v1/health
 COPY --from=public.ecr.aws/awsguru/aws-lambda-adapter:1.1.0 /lambda-adapter /opt/extensions/lambda-adapter
@@ -75,4 +77,6 @@ COPY --from=deps-prod --chown=node:node /app/node_modules ./node_modules
 COPY --chown=node:node package.json ./
 COPY --chown=node:node src ./src
 COPY --chown=node:node scripts ./scripts
+# Migraciones SQL: las aplica el servicio migrations (npm run db:migrate) con esta misma imagen.
+COPY --chown=node:node db ./db
 CMD ["node", "src/server.js"]

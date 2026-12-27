@@ -28,5 +28,5 @@ paths:
     get:
       summary: Estado del servicio y de la base de datos
       responses:
-        '200': { description: API y DynamoDB disponibles }
+        '200': { description: API y PostgreSQL disponibles }
         '503': { description: Base de datos no disponible }

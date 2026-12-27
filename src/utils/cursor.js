@@ -2,7 +2,7 @@
 
 const AppError = require('./AppError');
 
-// Paginación: LastEvaluatedKey de DynamoDB ↔ cursor opaco en base64url.
+// Paginación: la última clave de una página ↔ cursor opaco en base64url.
 exports.encode = (key) => (key ? Buffer.from(JSON.stringify(key)).toString('base64url') : null);
 
 exports.decode = (cursor) => {

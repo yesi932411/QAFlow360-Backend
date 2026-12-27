@@ -20,7 +20,7 @@ tests/postman/*.postman_environment.json
 .serverless/
 cdk.out/
 
-# Datos locales de DynamoDB Local
+# Datos locales antiguos (DynamoDB Local, ya no se usa)
 docker/dynamodb/
 *.db
 
@@ -35,3 +35,16 @@ Thumbs.db
 .vscode/*
 !.vscode/extensions.json
 .idea/
+
+# Caché local de Cube (modo desarrollo)
+cube/.cubestore/
+
+# Despliegue on-premise: archivos que se generan en el servidor (por si se prueba dentro del repo)
+deploy/onprem/s3.json
+deploy/onprem/tags.env
+deploy/onprem/tags.ok
+deploy/onprem/despliegues.log
+deploy/onprem/.desplegar.lock
+deploy/onprem/respaldos/
+# Paquetes de imágenes de deploy/publicar.sh tar
+qaflow360-sha-*.tar.gz

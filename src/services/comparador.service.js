@@ -70,7 +70,7 @@ function agrupar(filas, clave) {
 }
 
 const recortar = (lista) => lista.slice(0, MAX_DETALLE);
-// Un ítem de DynamoDB pesa máximo 400 KB: los valores guardados en el detalle se acortan.
+// El detalle guardado se mantiene liviano: los valores largos se acortan.
 const corto = (v) => (v.length > 200 ? `${v.slice(0, 200)}…` : v);
 
 function comparar(a, b, clave) {

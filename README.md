@@ -13,29 +13,30 @@ El frontend vive en su propio repositorio (`QAFlow360-Frontend`). La documentaci
 | --- | --- |
 | Runtime | Node.js 26 LTS (Lambda `nodejs26.x`) |
 | Framework | Express 5 |
-| Persistencia | Amazon DynamoDB (DynamoDB Local en desarrollo) |
-| Imágenes | Amazon S3 (S3Mock en desarrollo) |
+| Persistencia | PostgreSQL 18 (esquema `core`, multi-tenant con Row Level Security) |
+| Imágenes | Amazon S3 (S3Mock en desarrollo, SeaweedFS en el servidor on-premise) |
 | Documentos | ExcelJS (Excel y comparador) y unpdf (texto de PDF, en un worker thread) |
 | Seguridad | JWT, bcryptjs, helmet, CORS restringido, rate limit |
-| Despliegue | Imagen de contenedor en AWS Lambda (ECR + Lambda Web Adapter) detrás de API Gateway HTTP API |
+| Despliegue | Imagen en ECR: AWS Lambda (Web Adapter) detrás de API Gateway en producción; Docker Compose en el servidor on-premise de staging |
 | Pruebas | Jest, Supertest, Postman |
 
 ## Estructura
 
 ```
 src/
-├── config/        env.js, dynamodb.js, tables.js (tablas y GSI)
+├── config/        env.js, db.js (pool + contexto del RLS), tables.js (tablas y columnas)
 ├── controllers/   capa HTTP
 ├── routes/        rutas bajo /api/v1
 ├── services/      reglas de negocio (auditor, Quality Gate, indicadores)
-├── repositories/  acceso a DynamoDB
+├── repositories/  acceso a PostgreSQL
 ├── middlewares/   auth (JWT + roles), errores, 404
 ├── validators/    validación de entrada
 ├── utils/         AppError
 ├── app.js         aplicación Express
 ├── server.js      entrada local / contenedor
 └── handler.js     entrada AWS Lambda
-scripts/create-tables.js   crea tablas e índices en DynamoDB Local
+db/migrations/             esquema SQL versionado (tablas, llaves, índices y políticas RLS)
+scripts/migrate.js         crea la base y el usuario de la API y aplica las migraciones
 scripts/create-bucket.js   crea el bucket de imágenes en S3Mock (en AWS solo lo verifica)
 tests/
 ├── unit/          Jest
@@ -57,7 +58,7 @@ docs/
 | --- | --- |
 | `npm run dev` | API con recarga automática (nodemon) |
 | `npm start` | API sin recarga |
-| `npm run db:init` | Crea tablas e índices (idempotente) |
+| `npm run db:init` | Aplica las migraciones de PostgreSQL (idempotente) |
 | `npm test` | Pruebas Jest + Supertest |
 | `npm run test:coverage` | Pruebas con reporte de cobertura |
 
@@ -68,7 +69,7 @@ Base `/api/v1`. Disponible hoy:
 | Método | Ruta | Respuesta |
 | --- | --- | --- |
 | GET | `/health` | 200, servicio en línea |
-| GET | `/health/ready` | 200 si DynamoDB responde, 503 si no |
+| GET | `/health/ready` | 200 si PostgreSQL responde, 503 si no |
 | POST | `/auth/login`, `/auth/refresh` · GET `/auth/me` | M01 sesión (JWT) |
 | GET, POST, PATCH | `/usuarios` | M01, solo admin de plataforma |
 | GET, POST | `/proyectos` | M02, listar los proyectos del usuario y crear (admin) |
@@ -127,25 +128,31 @@ que crear lo que se importa; máximo 2 MB y 50 elementos
 
 Formato de error: `{ "error": { "code": "NOT_FOUND", "message": "..." } }`. Contrato completo en [docs/api/openapi.yaml](docs/api/openapi.yaml).
 
-## Tablas DynamoDB
+## Base de datos (PostgreSQL)
 
-Una tabla por entidad, clave primaria `id`, GSI por entidad padre. Nombre real = `TABLE_PREFIX` + tabla.
+Esquema `core`, una tabla por entidad, columnas en snake_case (la API responde en camelCase). Lo anidado
+(pasos, criterios, historial de defectos) va en `jsonb`. Migraciones en [db/migrations](db/migrations).
 
-| Tabla | GSI |
-| --- | --- |
-| Usuarios | correo |
-| Proyectos | responsableId |
-| ProyectosSlugs | — (clave `slug`, unicidad del tenant) |
-| Versiones | proyectoId |
-| Requerimientos | proyectoId, versionId |
-| CasosPrueba | requerimientoId |
-| Ejecuciones | casoPruebaId, versionId |
-| Defectos | ejecucionId |
-| Validaciones | proyectoId |
-| Imagenes | proyectoId (el archivo vive en S3) |
-| ProyectoMiembros | usuarioId (clave `proyectoId` + `usuarioId`; `rol` = id del rol) |
-| Roles | proyectoId (`_global` para los globales) |
-| Permisos | — (clave `clave`, catálogo sincronizado) |
+| Tabla | Relación y restricciones | RLS |
+| --- | --- | --- |
+| `usuarios` | `correo` único | — (cuentas globales) |
+| `proyectos` | `slug` único (tenant en la URL) | por `id` |
+| `proyecto_miembros` | clave (`proyecto_id`, `usuario_id`); `rol` = id del rol | sí |
+| `versiones` | → proyecto | sí |
+| `requerimientos` | → proyecto, versión; `codigo` único por proyecto | sí |
+| `casos_prueba` | → historia | sí |
+| `ejecuciones` | → caso, versión | sí |
+| `evidencias` | → ejecución | sí |
+| `defectos` | → ejecución, caso | sí |
+| `validaciones` | → caso (opcional) | sí |
+| `imagenes` | → proyecto (el archivo vive en S3) | sí |
+| `roles` | `proyecto_id` = `_global`, `_sistema` o el proyecto | sí (+ globales) |
+| `permisos` | clave `clave`, catálogo sincronizado | — |
+
+**Aislamiento:** en las rutas `/t/{slug}` cada consulta corre con el proyecto fijado en la base, y las
+políticas RLS solo dejan ver y escribir filas de ese proyecto. La API entra con el usuario `qaflow_core`,
+que no es dueño de las tablas ni puede saltarse el RLS
+([ADR-009](docs/architecture/ADR-009-postgresql-con-rls.md)).
 
 ## Contenedores
 
@@ -155,15 +162,15 @@ El [Dockerfile](Dockerfile) tiene tres etapas sobre `node:26-alpine`, con usuari
 | --- | --- | --- |
 | `development` | Desarrollo local con nodemon | `docker build --target development .` |
 | `test` | Ejecuta Jest en la build (falla si falla una prueba) | `docker build --target test .` |
-| `production` | Imagen para AWS Lambda (Web Adapter) y pruebas locales de producción | `docker build --target production .` |
+| `production` | Imagen de ECR para AWS Lambda (Web Adapter) y el servidor on-premise; incluye las migraciones | `docker build --target production .` |
 
 El [compose.yaml](compose.yaml) levanta el entorno local completo. Debe levantarse antes que el del frontend, porque crea la red compartida `qaflow360-net`.
 
 | Servicio | Puerto en el equipo | Función |
 | --- | --- | --- |
-| `db` | 8100 (interno 8000) | DynamoDB Local con volumen persistente `db-data` |
+| `db` | 5433 (interno 5432) | PostgreSQL 18 con volumen persistente `pg-data`; base `qaflow` (pruebas: `qaflow_test`) |
 | `s3` | 9090 | S3Mock: imágenes de evidencias y defectos, con volumen persistente `s3-data` |
-| `migrations` | — | Crea tablas e índices y el bucket, sincroniza los permisos del RBAC y corre la seed en cada `up` (idempotente) y se apaga |
+| `migrations` | — | Aplica las migraciones SQL, crea el bucket, sincroniza los permisos del RBAC y corre la seed en cada `up` (idempotente) y se apaga |
 | `web` | 8000 | API con nodemon; alias `api` en `qaflow360-net` |
 | `test` | — | Pruebas bajo demanda |
 | `gateway` | 8080 | Nginx: `/api` a la API y `/` al frontend (alias `frontend`) |
@@ -194,15 +201,27 @@ docker compose exec web npm run lint:fix    # corregir lo automático
 | Job | Qué hace |
 | --- | --- |
 | Lint y auditoría | `npm run lint` y `npm audit --omit=dev --audit-level=high` |
-| Pruebas | `docker compose run --rm --build test` con DynamoDB Local, igual que en local |
-| Imagen de producción | construye el target `production` y prueba `/api/v1/health` |
+| Pruebas | `docker compose run --rm --build test` con PostgreSQL, igual que en local |
+| Imagen de producción | construye el target `production`, corre con ella las migraciones contra un PostgreSQL nuevo y prueba `/api/v1/health/ready` |
+| Despliegue (CD) | solo en push a `develop` o `main`: llama a [cd.yml](.github/workflows/cd.yml) |
 
-El CI no usa secretos. El despliegue (CD) a ECR y Lambda se agrega cuando existan los recursos de AWS;
-sus credenciales irán en GitHub Secrets u OIDC, nunca en el YAML.
+El CI no usa secretos.
+
+## Despliegue
+
+| Rama | Ambiente | Dónde |
+| --- | --- | --- |
+| `develop` | staging | Servidor Ubuntu on-premise: Docker Compose con PostgreSQL, SeaweedFS, API y Nginx ([deploy/onprem](deploy/onprem/README.md)) |
+| `main` | produccion | AWS: Lambda + RDS + S3, y Amplify para el frontend, con aprobación manual |
+
+El CD construye la imagen `linux/amd64` y la publica en Amazon ECR como `sha-<commit>`, con OIDC y sin
+llaves en GitHub. Después la despliega en el ambiente de la rama. Qué crear en AWS y qué variables
+configurar en GitHub: [deploy/README.md](deploy/README.md). Sin CD, `./deploy/publicar.sh ecr` publica
+desde tu PC ([ADR-010](docs/architecture/ADR-010-despliegue-on-premise-y-cd.md)).
 
 ## Arquitectura
 
-Amplify Hosting (frontend) → API Gateway HTTP API → Lambda (imagen `production` desde ECR, con Lambda Web Adapter) → DynamoDB.
+Amplify Hosting (frontend) → API Gateway HTTP API → Lambda (imagen `production` desde ECR, con Lambda Web Adapter) → PostgreSQL. El despliegue de PostgreSQL y Cube en AWS está pendiente ([ADR-009](docs/architecture/ADR-009-postgresql-con-rls.md)).
 
 - [ADR-001](docs/architecture/ADR-001-api-gateway.md): API Gateway HTTP API frente a ALB y Nginx.
 - [ADR-002](docs/architecture/ADR-002-runtime-y-framework.md): Node 26, Express 5 y CommonJS.
@@ -212,6 +231,8 @@ Amplify Hosting (frontend) → API Gateway HTTP API → Lambda (imagen `producti
 - [ADR-006](docs/architecture/ADR-006-rbac-permisos-sincronizados.md): RBAC por proyecto con permisos sincronizados desde los endpoints.
 - [ADR-007](docs/architecture/ADR-007-imagenes-en-s3.md): imágenes de evidencias y defectos en S3, servidas por la API.
 - [ADR-008](docs/architecture/ADR-008-importar-desde-documento.md): importar historias, casos y ejecuciones desde un documento con plantilla fija.
+- [ADR-009](docs/architecture/ADR-009-postgresql-con-rls.md): PostgreSQL en lugar de DynamoDB, multi-tenant con Row Level Security y microservicios.
+- [ADR-010](docs/architecture/ADR-010-despliegue-on-premise-y-cd.md): staging on-premise con imágenes de ECR, SeaweedFS y CD con GitHub Actions.
 
 ## Seguridad
 

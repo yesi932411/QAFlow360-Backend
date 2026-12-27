@@ -1,6 +1,6 @@
 # QAFlow 360 · Backend — entorno de desarrollo local
 #
-#   docker compose up --build        levanta db + s3 → migrations (tablas + bucket + permisos RBAC + admin) → web → gateway
+#   docker compose up --build        levanta db + s3 → migrations (esquema + bucket + permisos RBAC + admin) → web → gateway
 #   docker compose run --rm test     ejecuta las pruebas Jest + Supertest
 #   docker compose down              apaga (conserva los datos de db)
 #   docker compose down -v           apaga y borra los datos de db
@@ -8,7 +8,7 @@
 # Puertos en el equipo:
 #   http://localhost:8000/api/v1   API (web)
 #   http://localhost:8080          gateway Nginx: /api → API, / → frontend
-#   http://localhost:8100          DynamoDB Local (AWS CLI / NoSQL Workbench)
+#   localhost:5433                 PostgreSQL (psql, DBeaver, pgAdmin); usuario postgres / POSTGRES_PASSWORD
 #   http://localhost:9090          S3Mock: imágenes de evidencias y defectos (S3 en AWS)
 #   http://localhost:4000          Cube Core: Playground + REST/GraphQL (modo dev)
 #   localhost:15432                Cube Core: SQL API (protocolo Postgres)
@@ -17,16 +17,17 @@
 
 name: qaflow360-backend
 
-# Variables comunes de la API. Los secretos (JWT_SECRET) van en .env, que no se versiona.
+# Variables comunes de la API. Los secretos (JWT_SECRET, contraseñas) van en .env, que no se versiona;
+# los valores por defecto de aquí solo sirven en local.
 x-backend-env: &backend-env
   NODE_ENV: development
   PORT: "8000"
   CORS_ORIGINS: http://localhost:3000,http://localhost:8080
+  # La API entra con qaflow_core: sin privilegios de dueño, el RLS le aplica (ADR-009).
+  DATABASE_URL: postgres://qaflow_core:${CORE_DB_PASSWORD:-core_dev}@db:5432/qaflow
   AWS_REGION: us-east-1
-  DYNAMODB_ENDPOINT: http://db:8000
   AWS_ACCESS_KEY_ID: local
   AWS_SECRET_ACCESS_KEY: local
-  TABLE_PREFIX: qaflow-dev-
   S3_ENDPOINT: http://s3:9090
   S3_BUCKET: qaflow-dev-imagenes
 
@@ -40,21 +41,21 @@ x-backend-image: &backend-image
       required: false
 
 services:
-  # ---------- DynamoDB Local ----------
+  # ---------- PostgreSQL: base de core-api (esquema core, multi-tenant con RLS) ----------
   db:
-    image: amazon/dynamodb-local:latest
-    command: ["-jar", "DynamoDBLocal.jar", "-sharedDb", "-dbPath", "/home/dynamodblocal/data"]
-    # El volumen nombrado se crea con dueño root y el usuario de la imagen (dynamodblocal) no puede
-    # escribir en él. Solo en local: el puerto queda en la red de Docker y en localhost.
-    user: root
-    working_dir: /home/dynamodblocal
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: qaflow
+    # 5433 en el equipo, para no chocar con un Postgres instalado localmente.
     ports:
-      - "8100:8000"
+      - "5433:5432"
     volumes:
-      - db-data:/home/dynamodblocal/data
+      # Postgres 18 guarda los datos en /var/lib/postgresql/18/docker: se monta la carpeta padre.
+      - pg-data:/var/lib/postgresql
     healthcheck:
-      # DynamoDB responde 400 a un GET vacío: cualquier respuesta HTTP indica que está arriba.
-      test: ["CMD-SHELL", "curl -s -o /dev/null http://localhost:8000 || exit 1"]
+      test: ["CMD-SHELL", "pg_isready -U postgres -d qaflow"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -89,6 +90,8 @@ services:
     command: ["npm", "run", "db:migrate"]
     environment:
       <<: *backend-env
+      # Las migraciones crean la base, el usuario de la API y el esquema con el superusuario.
+      DATABASE_ADMIN_URL: postgres://postgres:${POSTGRES_PASSWORD:-postgres}@db:5432/postgres
       # Admin base de desarrollo. Se puede sobrescribir en .env.
       ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@local.qaflow360}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin12345}
@@ -131,8 +134,9 @@ services:
     environment:
       <<: *backend-env
       NODE_ENV: test
-      # Tablas propias de pruebas: no tocan los datos de desarrollo.
-      TABLE_PREFIX: qaflow-test-
+      # Base propia de pruebas: no toca los datos de desarrollo.
+      DATABASE_URL: postgres://qaflow_core:${CORE_DB_PASSWORD:-core_dev}@db:5432/qaflow_test
+      DATABASE_ADMIN_URL: postgres://postgres:${POSTGRES_PASSWORD:-postgres}@db:5432/postgres
       S3_BUCKET: qaflow-test-imagenes
       BCRYPT_ROUNDS: "4"
     volumes:
@@ -200,5 +204,5 @@ networks:
     name: qaflow360-net
 
 volumes:
-  db-data:
+  pg-data:
   s3-data:

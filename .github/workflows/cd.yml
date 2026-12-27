@@ -1,0 +1,218 @@
+# QAFlow 360 · Backend — Despliegue continuo
+#
+# Lo llama ci.yml al final de cada push a develop o main, solo si lint, pruebas e imagen pasaron.
+# También se corre a mano (Actions → CD → Run workflow) para volver a desplegar una etiqueta ya
+# publicada, por ejemplo para volver atrás.
+#
+#   1. publicar    construye la imagen de producción (linux/amd64) y la sube a Amazon ECR como sha-<commit>
+#   2. staging     develop → servidor on-premise: el runner self-hosted del servidor corre desplegar.sh
+#   3. produccion  main → AWS, con aprobación (environment "produccion"): migraciones en ECS Fargate,
+#                  nueva imagen en Lambda y prueba de /health/ready
+#
+# Sin secretos en este archivo: AWS se autentica con OIDC (un rol IAM que confía en este repositorio) y
+# la configuración son variables del repositorio (Settings → Secrets and variables → Actions → Variables).
+# Si falta la variable de un paso, ese paso se salta con un aviso. Ver deploy/README.md.
+
+name: CD
+
+on:
+  workflow_call:
+  workflow_dispatch:
+    inputs:
+      ambiente:
+        description: Ambiente
+        type: choice
+        options: [staging, produccion]
+        required: true
+      tag:
+        description: Etiqueta ya publicada en ECR (p. ej. sha-1a2b3c4). Vacía = publicar el commit de la rama elegida
+        type: string
+        required: false
+
+permissions:
+  contents: read
+  id-token: write # OIDC con AWS
+
+# Un despliegue a la vez por ambiente; uno nuevo espera, no cancela al que está en curso.
+concurrency:
+  group: cd-backend-${{ github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  ECR_REPOSITORY: qaflow360-backend
+
+jobs:
+  preparar:
+    name: Preparar
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      ambiente: ${{ steps.v.outputs.ambiente }}
+      tag: ${{ steps.v.outputs.tag }}
+      publicar: ${{ steps.v.outputs.publicar }}
+    steps:
+      - id: v
+        env:
+          EVENTO: ${{ github.event_name }}
+          RAMA: ${{ github.ref_name }}
+          IN_AMBIENTE: ${{ inputs.ambiente }}
+          IN_TAG: ${{ inputs.tag }}
+          AWS_ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENTO" == "workflow_dispatch" ]]; then
+            ambiente="$IN_AMBIENTE"
+          else
+            case "$RAMA" in develop) ambiente=staging ;; main) ambiente=produccion ;; *) ambiente=ninguno ;; esac
+          fi
+          # Producción solo desde main (el environment "produccion" también lo exige).
+          if [[ "$ambiente" == "produccion" && "$RAMA" != "main" ]]; then
+            echo "::error::Producción solo se despliega desde main (rama actual: $RAMA)"; exit 1
+          fi
+          tag="${IN_TAG:-sha-${GITHUB_SHA::7}}"
+          [[ "$tag" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]] || { echo "::error::Etiqueta inválida: $tag"; exit 1; }
+          publicar=true; [[ -n "$IN_TAG" ]] && publicar=false
+          [[ -n "$AWS_ROLE_ARN" ]] || echo "::notice::CD sin configurar: falta la variable AWS_ROLE_ARN (deploy/README.md). No se publica ni se despliega."
+          { echo "ambiente=$ambiente"; echo "tag=$tag"; echo "publicar=$publicar"; } >> "$GITHUB_OUTPUT"
+          echo "Ambiente: $ambiente · etiqueta: $tag · publicar: $publicar" >> "$GITHUB_STEP_SUMMARY"
+
+  publicar:
+    name: Publicar imagen en ECR
+    needs: preparar
+    if: needs.preparar.outputs.publicar == 'true' && needs.preparar.outputs.ambiente != 'ninguno' && vars.AWS_ROLE_ARN != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: aws-actions/configure-aws-credentials@v5
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION || 'us-east-1' }}
+
+      - id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      # Las etiquetas de ECR son inmutables: si este commit ya se publicó (p. ej. al volver a correr un
+      # despliegue fallido), se usa la imagen existente.
+      - id: existe
+        env:
+          TAG: ${{ needs.preparar.outputs.tag }}
+        run: |
+          if aws ecr describe-images --repository-name "$ECR_REPOSITORY" --image-ids imageTag="$TAG" >/dev/null 2>&1; then
+            echo "existe=true" >> "$GITHUB_OUTPUT"; echo "La imagen $TAG ya está en ECR: no se reconstruye." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - uses: docker/setup-buildx-action@v3
+        if: steps.existe.outputs.existe != 'true'
+
+      - name: Construir y subir (target production, linux/amd64)
+        if: steps.existe.outputs.existe != 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: production
+          platforms: linux/amd64
+          push: true
+          # Lambda no acepta índices de imagen con atestaciones: manifiesto simple.
+          provenance: false
+          sbom: false
+          tags: ${{ steps.ecr.outputs.registry }}/${{ env.ECR_REPOSITORY }}:${{ needs.preparar.outputs.tag }}
+          cache-from: type=gha,scope=backend-prod
+          cache-to: type=gha,scope=backend-prod,mode=max
+
+      - run: echo "Publicada ${{ steps.ecr.outputs.registry }}/${{ env.ECR_REPOSITORY }}:${{ needs.preparar.outputs.tag }}" >> "$GITHUB_STEP_SUMMARY"
+
+  staging:
+    name: Staging (servidor on-premise)
+    needs: [preparar, publicar]
+    # Corre si la imagen se publicó, o si se pidió volver a desplegar una etiqueta existente.
+    if: >-
+      !cancelled() && needs.preparar.outputs.ambiente == 'staging' && vars.ONPREM_RUNNER == 'true' &&
+      (needs.publicar.result == 'success' || needs.preparar.outputs.publicar == 'false')
+    runs-on: [self-hosted, linux, qaflow-onprem]
+    environment:
+      name: staging
+      url: ${{ vars.ONPREM_URL }}
+    timeout-minutes: 20
+    env:
+      DESTINO: ${{ vars.ONPREM_DIR || '/opt/qaflow360' }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          sparse-checkout: deploy/onprem
+
+      # El kit (compose y scripts) viaja con el código: así un cambio en compose.yaml se aplica en el
+      # mismo despliegue. .env, tags y respaldos del servidor no se tocan.
+      - name: Actualizar el kit de despliegue
+        run: |
+          set -euo pipefail
+          test -f "$DESTINO/.env" || { echo "::error::$DESTINO/.env no existe: corre preparar.sh en el servidor (deploy/onprem/README.md)"; exit 1; }
+          install -m 0644 deploy/onprem/compose.yaml deploy/onprem/.env.example "$DESTINO/"
+          install -m 0755 deploy/onprem/*.sh "$DESTINO/"
+
+      - name: Desplegar
+        run: '"$DESTINO/desplegar.sh" --api "${{ needs.preparar.outputs.tag }}"'
+
+  produccion:
+    name: Producción (AWS)
+    needs: [preparar, publicar]
+    if: >-
+      !cancelled() && needs.preparar.outputs.ambiente == 'produccion' && vars.AWS_LAMBDA_FUNCTION != '' &&
+      (needs.publicar.result == 'success' || needs.preparar.outputs.publicar == 'false')
+    runs-on: ubuntu-latest
+    # Las reglas del environment (aprobadores, solo rama main) se configuran en GitHub.
+    environment:
+      name: produccion
+      url: ${{ vars.PROD_API_URL }}
+    timeout-minutes: 30
+    env:
+      TAG: ${{ needs.preparar.outputs.tag }}
+      CLUSTER: ${{ vars.AWS_ECS_CLUSTER }}
+      TAREA_MIGRACIONES: ${{ vars.AWS_MIGRATIONS_TASK }}
+      SUBREDES: ${{ vars.AWS_SUBNETS }}
+      GRUPOS: ${{ vars.AWS_SECURITY_GROUPS }}
+      FUNCION: ${{ vars.AWS_LAMBDA_FUNCTION }}
+      API_URL: ${{ vars.PROD_API_URL }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@v5
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN || vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION || 'us-east-1' }}
+
+      - id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      # La base (RDS) está en subredes privadas: las migraciones corren dentro de la VPC, como una tarea
+      # de Fargate con la misma imagen y el comando npm run db:migrate (definido en la tarea).
+      - name: Migraciones (ECS Fargate)
+        run: |
+          set -euo pipefail
+          imagen="${{ steps.ecr.outputs.registry }}/${ECR_REPOSITORY}:${TAG}"
+          def="$(aws ecs describe-task-definition --task-definition "$TAREA_MIGRACIONES" --query taskDefinition)"
+          nueva="$(jq --arg img "$imagen" '.containerDefinitions[0].image = $img
+            | {family, taskRoleArn, executionRoleArn, networkMode, containerDefinitions, requiresCompatibilities, cpu, memory}
+            | with_entries(select(.value != null))' <<< "$def")"
+          arn="$(aws ecs register-task-definition --cli-input-json "$nueva" --query taskDefinition.taskDefinitionArn --output text)"
+          tarea="$(aws ecs run-task --cluster "$CLUSTER" --launch-type FARGATE --task-definition "$arn" \
+            --network-configuration "awsvpcConfiguration={subnets=[${SUBREDES}],securityGroups=[${GRUPOS}],assignPublicIp=DISABLED}" \
+            --query 'tasks[0].taskArn' --output text)"
+          echo "Tarea: $tarea"
+          aws ecs wait tasks-stopped --cluster "$CLUSTER" --tasks "$tarea"
+          codigo="$(aws ecs describe-tasks --cluster "$CLUSTER" --tasks "$tarea" --query 'tasks[0].containers[0].exitCode' --output text)"
+          [[ "$codigo" == "0" ]] || { echo "::error::Las migraciones terminaron con código $codigo (revisa CloudWatch Logs)"; exit 1; }
+
+      - name: Actualizar la función Lambda
+        run: |
+          set -euo pipefail
+          aws lambda update-function-code --function-name "$FUNCION" \
+            --image-uri "${{ steps.ecr.outputs.registry }}/${ECR_REPOSITORY}:${TAG}" --publish --query Version --output text
+          aws lambda wait function-updated-v2 --function-name "$FUNCION"
+
+      - name: Prueba de humo
+        run: |
+          for _ in $(seq 1 20); do
+            curl -fsS "${API_URL}/api/v1/health/ready" && exit 0
+            sleep 5
+          done
+          echo "::error::${API_URL}/api/v1/health/ready no respondió"; exit 1

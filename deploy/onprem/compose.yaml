@@ -1,0 +1,171 @@
+# QAFlow 360 · Servidor on-premise (Ubuntu + Docker Compose) — ambiente de staging
+#
+# No se usa a mano: lo maneja ./desplegar.sh, que inicia sesión en ECR, descarga las imágenes de las
+# etiquetas pedidas y levanta este stack. Ver deploy/onprem/README.md.
+#
+#   db          PostgreSQL 18 (esquema core, RLS). Solo en la red interna, sin puertos al equipo.
+#   s3          SeaweedFS: capturas de evidencias y defectos (API compatible con S3). Solo red interna.
+#   s3-init     crea el bucket la primera vez y termina.
+#   migrations  migraciones SQL, permisos del RBAC y admin base (idempotente); termina.
+#   api         API REST (imagen de producción del Backend, la misma que corre en AWS Lambda).
+#   web         Nginx con el build del Frontend: sirve el sitio y reenvía /api a la API.
+#               Es el único servicio publicado: http://<servidor>:${HTTP_PORT}
+#
+# Los secretos viven en .env (chmod 600, fuera de Git). Las etiquetas desplegadas, en tags.env.
+
+name: qaflow360
+
+x-api-env: &api-env
+  NODE_ENV: production
+  PORT: "8000"
+  JWT_SECRET: ${JWT_SECRET:?Falta JWT_SECRET en .env}
+  CORS_ORIGINS: ${PUBLIC_URL:?Falta PUBLIC_URL en .env}
+  # La API entra con qaflow_core: sin privilegios de dueño, el RLS le aplica (ADR-009).
+  DATABASE_URL: postgres://qaflow_core:${CORE_DB_PASSWORD:?Falta CORE_DB_PASSWORD en .env}@db:5432/qaflow
+  AWS_REGION: ${AWS_REGION:-us-east-1}
+  # Usuario de SeaweedFS limitado al bucket de imágenes (s3.json lo genera desplegar.sh).
+  AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY:?Falta S3_ACCESS_KEY en .env}
+  AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY:?Falta S3_SECRET_KEY en .env}
+  S3_ENDPOINT: http://s3:8333
+  S3_BUCKET: ${S3_BUCKET:-qaflow-imagenes}
+  LOGIN_RATE_MAX: ${LOGIN_RATE_MAX:-10}
+
+# Endurecimiento de los contenedores propios: sin privilegios extra ni capacidades del kernel.
+x-endurecido: &endurecido
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+
+x-logs: &logs
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "5"
+
+services:
+  db:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Falta POSTGRES_PASSWORD en .env}
+      POSTGRES_DB: qaflow
+    volumes:
+      # Postgres 18 guarda los datos en /var/lib/postgresql/18/docker: se monta la carpeta padre.
+      - pg-data:/var/lib/postgresql
+    healthcheck:
+      # -h 127.0.0.1: en el primer arranque, el servidor temporal de inicialización solo escucha por
+      # socket; así no se marca sano antes del arranque definitivo.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d qaflow"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 10s
+    restart: unless-stopped
+    <<: *logs
+
+  s3:
+    image: chrislusf/seaweedfs:4.59
+    command:
+      - server
+      - -dir=/data
+      # Se anuncia como "s3" en la red interna y escucha en todas sus interfaces (también 127.0.0.1,
+      # para el healthcheck). El servicio no publica puertos al equipo.
+      - -ip=s3
+      - -ip.bind=0.0.0.0
+      - -s3
+      - -s3.config=/etc/seaweedfs/s3.json
+      # Solo s3-init crea buckets; la API no puede crear otros.
+      - -s3.autoCreateBucket=false
+    volumes:
+      - s3-data:/data
+      - ./s3.json:/etc/seaweedfs/s3.json:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:9333/cluster/status || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 10s
+    restart: unless-stopped
+    <<: *logs
+
+  s3-init:
+    image: chrislusf/seaweedfs:4.59
+    entrypoint: ["sh", "-c"]
+    command:
+      - |
+        set -e
+        for i in $$(seq 1 30); do
+          echo "s3.bucket.list" | weed shell -master=s3:9333 > /tmp/buckets 2>&1 && break
+          sleep 2
+        done
+        if grep -q "^ *$${BUCKET}[[:space:]]" /tmp/buckets; then
+          echo "Bucket $${BUCKET}: ya existe"
+        else
+          echo "s3.bucket.create -name $${BUCKET}" | weed shell -master=s3:9333
+          echo "Bucket $${BUCKET}: creado"
+        fi
+    environment:
+      BUCKET: ${S3_BUCKET:-qaflow-imagenes}
+    depends_on:
+      s3:
+        condition: service_healthy
+    restart: "no"
+
+  migrations:
+    image: ${ECR_REGISTRY:?Falta ECR_REGISTRY en .env}/qaflow360-backend:${API_TAG:?Falta API_TAG}
+    command: ["npm", "run", "db:migrate"]
+    environment:
+      <<: *api-env
+      # Solo las migraciones usan el superusuario: crean la base, el esquema y el usuario de la API.
+      DATABASE_ADMIN_URL: postgres://postgres:${POSTGRES_PASSWORD}@db:5432/postgres
+      ADMIN_EMAIL: ${ADMIN_EMAIL:?Falta ADMIN_EMAIL en .env}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?Falta ADMIN_PASSWORD en .env}
+    depends_on:
+      db:
+        condition: service_healthy
+      s3-init:
+        condition: service_completed_successfully
+    healthcheck:
+      disable: true
+    restart: "no"
+    <<: [*endurecido, *logs]
+
+  api:
+    image: ${ECR_REGISTRY}/qaflow360-backend:${API_TAG}
+    environment: *api-env
+    # Sana solo si además responde la base de datos.
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8000/api/v1/health/ready || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 15s
+    depends_on:
+      migrations:
+        condition: service_completed_successfully
+    networks:
+      default:
+        aliases:
+          - api
+    restart: unless-stopped
+    <<: [*endurecido, *logs]
+
+  web:
+    image: ${ECR_REGISTRY}/qaflow360-frontend:${WEB_TAG:?Falta WEB_TAG}
+    environment:
+      API_UPSTREAM: http://api:8000
+    ports:
+      # HTTP_BIND = IP de la red interna del servidor. Docker se salta las reglas de ufw para los puertos
+      # que publica: con 0.0.0.0 el sitio quedaría abierto en todas las interfaces.
+      - "${HTTP_BIND:-0.0.0.0}:${HTTP_PORT:-80}:8080"
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+    <<: [*endurecido, *logs]
+
+volumes:
+  pg-data:
+  s3-data:
