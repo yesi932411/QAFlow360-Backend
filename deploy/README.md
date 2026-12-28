@@ -72,6 +72,11 @@ Se usan dos roles, cada uno con lo mínimo:
 }
 ```
 
+Si el repositorio usa el formato **inmutable** del `sub` (los repos nuevos de GitHub lo traen por defecto), el
+`sub` lleva los IDs numéricos: `repo:<dueño>@<id-dueño>/<repo>@<id-repo>:ref:refs/heads/main`. El prefijo exacto
+lo da `GET /repos/<dueño>/<repo>/actions/oidc/customization/sub` (`sub_claim_prefix`); con el formato
+equivocado, `configure-aws-credentials` falla al asumir el rol.
+
 Permisos:
 
 ```json

@@ -40,11 +40,22 @@ async function asegurarBaseYUsuario({ baseDatos, usuario, clave, admin }, log) {
       await c.query(`CREATE DATABASE ${escapeIdentifier(baseDatos)}`);
       log(`+ base ${baseDatos} creada`);
     }
-    const rol = await c.query('SELECT 1 FROM pg_roles WHERE rolname = $1', [usuario]);
-    const accion = rol.rowCount ? 'ALTER' : 'CREATE';
-    // Sin SUPERUSER ni BYPASSRLS: el RLS le aplica siempre.
-    await c.query(`${accion} ROLE ${escapeIdentifier(usuario)} LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD ${escapeLiteral(clave)}`);
-    if (!rol.rowCount) log(`+ usuario ${usuario} creado`);
+    const rol = await c.query('SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = $1', [usuario]);
+    const nombre = escapeIdentifier(usuario);
+    if (!rol.rowCount) {
+      // Sin SUPERUSER ni BYPASSRLS: el RLS le aplica siempre.
+      await c.query(`CREATE ROLE ${nombre} LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD ${escapeLiteral(clave)}`);
+      log(`+ usuario ${usuario} creado`);
+    } else {
+      // Un ALTER ROLE que nombra SUPERUSER o BYPASSRLS exige ser superusuario aunque no cambie nada, y el
+      // usuario maestro de RDS no lo es: aquí solo se actualizan LOGIN y la contraseña, y los atributos
+      // se verifican.
+      const { rolsuper, rolbypassrls } = rol.rows[0];
+      if (rolsuper || rolbypassrls) {
+        throw new Error(`El usuario ${usuario} tiene SUPERUSER o BYPASSRLS: el RLS no le aplicaría. Quítaselos antes de migrar.`);
+      }
+      await c.query(`ALTER ROLE ${nombre} LOGIN PASSWORD ${escapeLiteral(clave)}`);
+    }
   } finally {
     await c.end();
   }
