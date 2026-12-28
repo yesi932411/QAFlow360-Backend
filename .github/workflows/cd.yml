@@ -200,6 +200,9 @@ jobs:
       TAREA_MIGRACIONES: ${{ vars.AWS_MIGRATIONS_TASK }}
       SUBREDES: ${{ vars.AWS_SUBNETS }}
       GRUPOS: ${{ vars.AWS_SECURITY_GROUPS }}
+      # ENABLED en subredes públicas sin NAT (VPC por defecto): la tarea necesita salir a ECR. Con NAT o
+      # endpoints de ECR, DISABLED.
+      IP_PUBLICA: ${{ vars.AWS_ASSIGN_PUBLIC_IP || 'DISABLED' }}
       FUNCION: ${{ vars.AWS_LAMBDA_FUNCTION }}
       API_URL: ${{ vars.PROD_API_URL }}
     steps:
@@ -219,11 +222,11 @@ jobs:
           imagen="${{ steps.ecr.outputs.registry }}/${ECR_REPOSITORY}:backend-${TAG}"
           def="$(aws ecs describe-task-definition --task-definition "$TAREA_MIGRACIONES" --query taskDefinition)"
           nueva="$(jq --arg img "$imagen" '.containerDefinitions[0].image = $img
-            | {family, taskRoleArn, executionRoleArn, networkMode, containerDefinitions, requiresCompatibilities, cpu, memory}
+            | {family, taskRoleArn, executionRoleArn, networkMode, containerDefinitions, requiresCompatibilities, cpu, memory, runtimePlatform}
             | with_entries(select(.value != null))' <<< "$def")"
           arn="$(aws ecs register-task-definition --cli-input-json "$nueva" --query taskDefinition.taskDefinitionArn --output text)"
           tarea="$(aws ecs run-task --cluster "$CLUSTER" --launch-type FARGATE --task-definition "$arn" \
-            --network-configuration "awsvpcConfiguration={subnets=[${SUBREDES}],securityGroups=[${GRUPOS}],assignPublicIp=DISABLED}" \
+            --network-configuration "awsvpcConfiguration={subnets=[${SUBREDES}],securityGroups=[${GRUPOS}],assignPublicIp=${IP_PUBLICA}}" \
             --query 'tasks[0].taskArn' --output text)"
           echo "Tarea: $tarea"
           aws ecs wait tasks-stopped --cluster "$CLUSTER" --tasks "$tarea"
