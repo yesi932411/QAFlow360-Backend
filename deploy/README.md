@@ -7,7 +7,8 @@
 
 ```
 push ─▶ CI (lint, pruebas, imagen) ─▶ CD ─▶ publicar: imagen linux/amd64 → ECR (sha-<commit>)
-                                         ├─▶ staging     (develop) runner del servidor → desplegar.sh
+                                         ├─▶ staging     (develop) resumen con los comandos → SSH desde la red interna → desplegar.sh
+                                         │                         (opcional: el runner del servidor lo hace solo)
                                          └─▶ produccion  (main, con aprobación) → migraciones (ECS) → Lambda
                                                                                 → Amplify (frontend)
 ```
@@ -20,16 +21,23 @@ push ─▶ CI (lint, pruebas, imagen) ─▶ CD ─▶ publicar: imagen linux/a
 Sin CD también se puede publicar desde tu PC: `./deploy/publicar.sh ecr` (o `tar`, para un servidor
 sin internet).
 
-## 1. Repositorios de ECR
+## 1. Repositorio de ECR
+
+Un solo repositorio, `qaflow` (us-east-2), guarda las dos imágenes. El prefijo de la etiqueta dice cuál
+es: `backend-sha-<commit>` y `frontend-sha-<commit>`. Para `desplegar.sh` las etiquetas van sin el prefijo
+(`--api sha-xxx --web sha-yyy`). Otro nombre de repositorio: la variable `ECR_REPOSITORY` en GitHub, en el
+`.env` del servidor y para `publicar.sh`.
 
 ```bash
-for r in qaflow360-backend qaflow360-frontend; do
-  aws ecr create-repository --repository-name "$r" --image-tag-mutability IMMUTABLE \
-    --image-scanning-configuration scanOnPush=true --encryption-configuration encryptionType=AES256
-  aws ecr put-lifecycle-policy --repository-name "$r" --lifecycle-policy-text \
-    '{"rules":[{"rulePriority":1,"description":"Conservar las 30 más recientes","selection":{"tagStatus":"any","countType":"imageCountMoreThan","countNumber":30},"action":{"type":"expire"}}]}'
-done
+aws ecr create-repository --repository-name qaflow --region us-east-2 --image-tag-mutability IMMUTABLE \
+  --image-scanning-configuration scanOnPush=true --encryption-configuration encryptionType=AES256
+# Retención: las 30 más recientes de cada imagen (una regla por prefijo).
+aws ecr put-lifecycle-policy --repository-name qaflow --region us-east-2 --lifecycle-policy-text \
+  '{"rules":[{"rulePriority":1,"description":"backend: 30 más recientes","selection":{"tagStatus":"tagged","tagPrefixList":["backend-"],"countType":"imageCountMoreThan","countNumber":30},"action":{"type":"expire"}},{"rulePriority":2,"description":"frontend: 30 más recientes","selection":{"tagStatus":"tagged","tagPrefixList":["frontend-"],"countType":"imageCountMoreThan","countNumber":30},"action":{"type":"expire"}}]}'
 ```
+
+Si el repositorio ya existe, revisa en la consola que *Tag immutability* esté en **Immutable** y aplica
+solo la política de retención.
 
 ## 2. OIDC de GitHub en AWS
 
@@ -75,8 +83,7 @@ Permisos:
       "Action": ["ecr:BatchCheckLayerAvailability", "ecr:InitiateLayerUpload", "ecr:UploadLayerPart",
                  "ecr:CompleteLayerUpload", "ecr:PutImage", "ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer",
                  "ecr:DescribeImages"],
-      "Resource": ["arn:aws:ecr:<región>:<cuenta>:repository/qaflow360-backend",
-                   "arn:aws:ecr:<región>:<cuenta>:repository/qaflow360-frontend"] }
+      "Resource": "arn:aws:ecr:us-east-2:<cuenta>:repository/qaflow" }
   ]
 }
 ```
@@ -104,14 +111,14 @@ Permisos:
 }
 ```
 
-Para que Lambda pueda descargar la imagen, el repositorio `qaflow360-backend` necesita además una
+Para que Lambda pueda descargar la imagen, el repositorio `qaflow` necesita además una
 política de repositorio que permita `ecr:BatchGetImage` y `ecr:GetDownloadUrlForLayer` al servicio
 `lambda.amazonaws.com`.
 
 ## 4. Usuario IAM del servidor (solo lectura)
 
 El servidor on-premise no puede usar OIDC, así que usa una llave de un usuario que **solo puede
-descargar** las dos imágenes. La llave va en el `.env` del servidor y en ningún otro lado. Rótala cada
+descargar** del repositorio `qaflow`. La llave va en el `.env` del servidor y en ningún otro lado. Rótala cada
 90 días.
 
 ```json
@@ -120,8 +127,7 @@ descargar** las dos imágenes. La llave va en el `.env` del servidor y en ningú
   "Statement": [
     { "Effect": "Allow", "Action": "ecr:GetAuthorizationToken", "Resource": "*" },
     { "Effect": "Allow", "Action": ["ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer", "ecr:BatchCheckLayerAvailability"],
-      "Resource": ["arn:aws:ecr:<región>:<cuenta>:repository/qaflow360-backend",
-                   "arn:aws:ecr:<región>:<cuenta>:repository/qaflow360-frontend"] }
+      "Resource": "arn:aws:ecr:us-east-2:<cuenta>:repository/qaflow" }
   ]
 }
 ```
@@ -134,7 +140,9 @@ secretos: los ARN y las URL no dan acceso por sí solos.
 | Variable | Repo | Ejemplo | Para |
 | --- | --- | --- | --- |
 | `AWS_ROLE_ARN` | ambos | `arn:aws:iam::<cuenta>:role/qaflow360-gh-publicar` | Publicar en ECR (sin esta variable no corre nada del CD) |
-| `AWS_REGION` | ambos | `us-east-1` | |
+| `AWS_REGION` | ambos | `us-east-2` | |
+| `ECR_REPOSITORY` | ambos | `qaflow` | Repositorio de las dos imágenes (este es el valor por defecto) |
+| `ONPREM_SSH` | ambos | `qaflow@192.168.1.50` | Destino SSH que aparece en los comandos del resumen del CD (no da acceso: no es una llave) |
 | `ONPREM_RUNNER` | ambos | `true` | Desplegar en el servidor con el runner ([onprem/README.md](onprem/README.md#7-despliegue-automático-desde-github-opcional)) |
 | `ONPREM_URL` | ambos | `http://192.168.1.50` | Enlace del environment `staging` |
 | `ONPREM_DIR` | ambos | `/opt/qaflow360` | Carpeta del kit en el servidor (este es el valor por defecto) |
@@ -160,7 +168,7 @@ Se crean aparte, con consola o IaC. Ninguno se crea desde el CD.
 | --- | --- |
 | RDS PostgreSQL 18 | En subredes privadas, cifrado y con respaldos automáticos. Las credenciales van en Secrets Manager |
 | RDS Proxy | Lambda abre muchas conexiones; el proxy las reutiliza ([ADR-009](../docs/architecture/ADR-009-postgresql-con-rls.md)) |
-| Lambda `qaflow360-api` | Tipo imagen, desde ECR (`qaflow360-backend`), dentro de la VPC. Variables: `NODE_ENV=production`, `DATABASE_URL` (usuario `qaflow_core` vía el proxy), `JWT_SECRET`, `S3_BUCKET`, `CORS_ORIGINS`. Toma los secretos de Secrets Manager |
+| Lambda `qaflow360-api` | Tipo imagen, desde ECR (`qaflow:backend-sha-<commit>`), dentro de la VPC. Variables: `NODE_ENV=production`, `DATABASE_URL` (usuario `qaflow_core` vía el proxy), `JWT_SECRET`, `S3_BUCKET`, `CORS_ORIGINS`. Toma los secretos de Secrets Manager |
 | API Gateway HTTP API | Delante de Lambda ([ADR-001](../docs/architecture/)) |
 | S3 | Bucket privado de imágenes, con el rol de Lambda limitado a ese bucket ([ADR-007](../docs/architecture/ADR-007-imagenes-en-s3.md)) |
 | ECS Fargate: tarea `qaflow360-migraciones` | Misma imagen; comando `["npm","run","db:migrate"]`. Variables: `DATABASE_URL`, `DATABASE_ADMIN_URL` (usuario maestro de RDS), `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `S3_BUCKET`, desde Secrets Manager. Registros en CloudWatch |

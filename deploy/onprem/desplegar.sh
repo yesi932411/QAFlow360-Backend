@@ -32,7 +32,8 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-etiqueta_valida() { [[ "$1" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]; }
+# Sin el prefijo backend-/frontend- (lo pone el compose); ECR admite hasta 128 caracteres en total.
+etiqueta_valida() { [[ "$1" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$ ]]; }
 [[ -z "$api_tag" ]] || etiqueta_valida "$api_tag" || falla "etiqueta de API inválida: $api_tag"
 [[ -z "$web_tag" ]] || etiqueta_valida "$web_tag" || falla "etiqueta de web inválida: $web_tag"
 
@@ -45,11 +46,12 @@ flock -w 900 9 || falla "otro despliegue lleva más de 15 minutos en curso"
 
 # Lee solo las variables que necesita este script (sin ejecutar .env como código).
 leer() { grep -E "^$1=" .env | tail -n 1 | cut -d= -f2- || true; }
-ECR_REGISTRY="$(leer ECR_REGISTRY)"; AWS_REGION="$(leer AWS_REGION)"
+ECR_REGISTRY="$(leer ECR_REGISTRY)"; ECR_REPOSITORY="$(leer ECR_REPOSITORY)"; AWS_REGION="$(leer AWS_REGION)"
 ECR_KEY="$(leer ECR_AWS_ACCESS_KEY_ID)"; ECR_SECRET="$(leer ECR_AWS_SECRET_ACCESS_KEY)"
 S3_ACCESS_KEY="$(leer S3_ACCESS_KEY)"; S3_SECRET_KEY="$(leer S3_SECRET_KEY)"; S3_BUCKET="$(leer S3_BUCKET)"
 HTTP_PORT="$(leer HTTP_PORT)"; HTTP_BIND="$(leer HTTP_BIND)"
-S3_BUCKET="${S3_BUCKET:-qaflow-imagenes}"; HTTP_PORT="${HTTP_PORT:-80}"; AWS_REGION="${AWS_REGION:-us-east-1}"
+S3_BUCKET="${S3_BUCKET:-qaflow-imagenes}"; HTTP_PORT="${HTTP_PORT:-80}"; AWS_REGION="${AWS_REGION:-us-east-2}"
+ECR_REPOSITORY="${ECR_REPOSITORY:-qaflow}"
 [[ -n "$ECR_REGISTRY" ]] || falla "completa ECR_REGISTRY en .env"
 (( local )) || [[ -n "$ECR_KEY" && -n "$ECR_SECRET" ]] || falla "completa la llave de ECR en .env (o usa --local)"
 [[ "$S3_ACCESS_KEY$S3_SECRET_KEY" =~ ^[A-Za-z0-9]+$ ]] || falla "S3_ACCESS_KEY y S3_SECRET_KEY deben ser alfanuméricas"
@@ -104,7 +106,7 @@ levantar() {
   # Si la descarga o el arranque fallan se corta aquí: los contenedores viejos seguirían sanos y el
   # despliegue parecería exitoso.
   if (( local )); then
-    for img in "qaflow360-backend:$api_tag" "qaflow360-frontend:$web_tag"; do
+    for img in "$ECR_REPOSITORY:backend-$api_tag" "$ECR_REPOSITORY:frontend-$web_tag"; do
       docker image inspect "$ECR_REGISTRY/$img" >/dev/null 2>&1 || { echo "No está cargada: $ECR_REGISTRY/$img" >&2; return 1; }
     done
   else

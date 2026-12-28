@@ -9,7 +9,8 @@
 #
 # Requisitos: Docker; los repos Backend y Frontend uno al lado del otro (o FRONTEND_DIR=/ruta).
 # Para "ecr": ECR_REGISTRY=<cuenta>.dkr.ecr.<región>.amazonaws.com y un perfil de AWS en ~/.aws con
-# permiso de subir a los repositorios qaflow360-* (AWS_PROFILE, por defecto "default"). Las llaves nunca
+# permiso de subir al repositorio (ECR_REPOSITORY, por defecto "qaflow"; AWS_PROFILE, por defecto
+# "default"). Las dos imágenes van al mismo repositorio, con etiquetas backend-sha-xxx y frontend-sha-xxx. Las llaves nunca
 # se escriben en este repositorio.
 set -euo pipefail
 
@@ -33,8 +34,9 @@ else
   # En el servidor, ECR_REGISTRY de su .env debe coincidir con este nombre.
   registro="${registro:-qaflow360.local}"
 fi
-api="$registro/qaflow360-backend:$api_tag"
-web="$registro/qaflow360-frontend:$web_tag"
+repo="${ECR_REPOSITORY:-qaflow}"
+api="$registro/$repo:backend-$api_tag"
+web="$registro/$repo:frontend-$web_tag"
 [[ "$api_tag$web_tag" == *-mod* ]] && echo "AVISO: hay cambios sin commit; las etiquetas llevan -mod."
 
 echo "==> API      $api"
@@ -61,5 +63,5 @@ else
   echo "Listo ($(du -h "$archivo" | cut -f1)). Para llevarlo al servidor:"
   echo "  scp $archivo usuario@servidor:/opt/qaflow360/"
   echo "  ssh usuario@servidor 'cd /opt/qaflow360 && gunzip -c $archivo | docker load && ./desplegar.sh --local --api $api_tag --web $web_tag'"
-  echo "(ECR_REGISTRY en el .env del servidor debe ser: $registro)"
+  echo "(En el .env del servidor: ECR_REGISTRY=$registro y ECR_REPOSITORY=$repo)"
 fi

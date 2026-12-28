@@ -17,7 +17,8 @@ AWS, y que los despliegues salgan de GitHub Actions. Las condiciones:
 ## Decisión
 
 1. **Una sola imagen por servicio para todos los ambientes.** Se construye en GitHub Actions para
-   `linux/amd64`, se etiqueta `sha-<commit>` y se publica en Amazon ECR con etiquetas inmutables.
+   `linux/amd64` y se publica en Amazon ECR con etiquetas inmutables. Las dos imágenes viven en un solo
+   repositorio (`qaflow`), con las etiquetas `backend-sha-<commit>` y `frontend-sha-<commit>`.
    - La API usa el target `production` del Backend. Corre igual en Lambda y en el servidor; el Lambda
      Web Adapter no interviene fuera de Lambda.
    - El frontend usa el target `production` nuevo: Nginx sin privilegios sirve el build y reenvía

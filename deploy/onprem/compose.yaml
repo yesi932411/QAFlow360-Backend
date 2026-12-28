@@ -114,7 +114,8 @@ services:
     restart: "no"
 
   migrations:
-    image: ${ECR_REGISTRY:?Falta ECR_REGISTRY en .env}/qaflow360-backend:${API_TAG:?Falta API_TAG}
+    # Un solo repositorio de ECR (ECR_REPOSITORY); la etiqueta lleva el prefijo backend- o frontend-.
+    image: ${ECR_REGISTRY:?Falta ECR_REGISTRY en .env}/${ECR_REPOSITORY:-qaflow}:backend-${API_TAG:?Falta API_TAG}
     command: ["npm", "run", "db:migrate"]
     environment:
       <<: *api-env
@@ -133,7 +134,7 @@ services:
     <<: [*endurecido, *logs]
 
   api:
-    image: ${ECR_REGISTRY}/qaflow360-backend:${API_TAG}
+    image: ${ECR_REGISTRY}/${ECR_REPOSITORY:-qaflow}:backend-${API_TAG}
     environment: *api-env
     # Sana solo si además responde la base de datos.
     healthcheck:
@@ -153,7 +154,7 @@ services:
     <<: [*endurecido, *logs]
 
   web:
-    image: ${ECR_REGISTRY}/qaflow360-frontend:${WEB_TAG:?Falta WEB_TAG}
+    image: ${ECR_REGISTRY}/${ECR_REPOSITORY:-qaflow}:frontend-${WEB_TAG:?Falta WEB_TAG}
     environment:
       API_UPSTREAM: http://api:8000
     ports:

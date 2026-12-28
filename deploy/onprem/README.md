@@ -63,14 +63,14 @@ En el servidor, como `qaflow`:
 ```bash
 cd /opt/qaflow360 && chmod +x *.sh
 ./preparar.sh          # crea .env (600) y muestra UNA vez la contraseña del administrador
-nano .env              # completa PUBLIC_URL, HTTP_BIND, ECR_REGISTRY, AWS_REGION y la llave de ECR
+nano .env              # completa PUBLIC_URL, HTTP_BIND, ECR_REGISTRY, ECR_REPOSITORY, AWS_REGION y la llave de ECR
 ```
 
 | Variable | Ejemplo | Nota |
 | --- | --- | --- |
 | `PUBLIC_URL` | `http://192.168.1.50` | Es la URL que abren los usuarios; también es el origen permitido por CORS |
 | `HTTP_BIND` | `192.168.1.50` | IP de la red interna (`ip -4 addr`). **Docker se salta `ufw`**: con `0.0.0.0` el sitio queda abierto en todas las interfaces |
-| `ECR_REGISTRY` | `123456789012.dkr.ecr.us-east-1.amazonaws.com` | |
+| `ECR_REGISTRY` / `ECR_REPOSITORY` | `123456789012.dkr.ecr.us-east-2.amazonaws.com` / `qaflow` | Registro sin el nombre del repositorio, y el repositorio aparte |
 | `ECR_AWS_ACCESS_KEY_ID` / `ECR_AWS_SECRET_ACCESS_KEY` | | Llave del usuario IAM de solo lectura |
 | `ADMIN_EMAIL` / `ADMIN_PASSWORD` | | El primer despliegue crea esta cuenta. Cambiarlas después en `.env` no cambia la cuenta: hazlo desde la aplicación |
 
@@ -79,7 +79,8 @@ reutilices en otro ambiente.
 
 ## 4. Desplegar
 
-Las etiquetas son `sha-<commit>` de cada repositorio. Las publica el CD de GitHub o
+Las etiquetas son `sha-<commit>` de cada repositorio de código, sin el prefijo: en ECR están como
+`backend-sha-…` y `frontend-sha-…`, y el prefijo lo pone el compose. Las publica el CD de GitHub o
 [deploy/publicar.sh](../publicar.sh) desde tu PC.
 
 ```bash
@@ -101,12 +102,25 @@ adelante: si la versión nueva ya cambió el esquema, revisa antes de volver atr
 
 **Para volver atrás**, despliega una etiqueta anterior: `./desplegar.sh --api sha-<anterior>`.
 
+### Desde el CD de GitHub
+
+Cada push a `develop` publica la imagen en ECR. En **Actions → CI → Despliegue (CD) → Publicar imagen en
+ECR**, el resumen trae los comandos listos para copiar:
+
+1. Entra por SSH desde un equipo de la red interna, por ejemplo la Kali.
+2. Actualiza el kit (`compose.yaml` y scripts) desde ese mismo commit con `curl`. El Backend es público
+   y el servidor tiene internet saliente.
+3. Corre `./desplegar.sh --api <etiqueta>`, o `--web <etiqueta>` en el caso del Frontend.
+
+GitHub no necesita llegar al servidor ni guarda llaves SSH: el servidor descarga la imagen de ECR.
+Configura `ONPREM_SSH` (por ejemplo `qaflow@192.168.1.50`) para que el comando salga con tu destino.
+
 ### Sin internet en el servidor
 
 Desde tu PC, `./deploy/publicar.sh tar` construye las dos imágenes y las guarda en un `.tar.gz`. El
 script imprime los comandos de `scp`, `docker load` y `./desplegar.sh --local ...`. Con `--local` no se
-usa ECR. `ECR_REGISTRY` en `.env` debe coincidir con el nombre que usó el script (`qaflow360.local` por
-defecto). Las imágenes de PostgreSQL y SeaweedFS también tienen que estar en el servidor: llévalas con
+usa ECR. `ECR_REGISTRY` y `ECR_REPOSITORY` en `.env` deben coincidir con los que usó el script
+(`qaflow360.local` y `qaflow` por defecto). Las imágenes de PostgreSQL y SeaweedFS también tienen que estar en el servidor: llévalas con
 `docker save postgres:18-alpine chrislusf/seaweedfs:4.59`.
 
 ## 5. Firewall
@@ -131,7 +145,7 @@ El puerto 80 lo controla `HTTP_BIND`, no `ufw`; revisa el paso 3. Una regla de `
 - Copia `respaldos/` a otro equipo: un respaldo en el mismo disco no protege contra una falla del disco.
 - Guarda también una copia de `.env` en un lugar seguro y separado de los respaldos. Contiene el `JWT_SECRET` y las contraseñas. Si se pierde, la base se restaura igual en un servidor nuevo con otro `.env`, pero todas las sesiones abiertas se cierran.
 
-## 7. Despliegue automático desde GitHub (opcional)
+## 7. Despliegue automático desde GitHub (opcional, en lugar del SSH manual)
 
 Con un runner *self-hosted* en el servidor, cada push a `develop` despliega solo: el CD publica la
 imagen en ECR y el runner corre `desplegar.sh`. El servidor no abre puertos de entrada, porque el runner

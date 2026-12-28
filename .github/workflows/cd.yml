@@ -5,7 +5,8 @@
 # publicada, por ejemplo para volver atrás.
 #
 #   1. publicar    construye la imagen de producción (linux/amd64) y la sube a Amazon ECR como sha-<commit>
-#   2. staging     develop → servidor on-premise: el runner self-hosted del servidor corre desplegar.sh
+#   2. staging     develop → servidor on-premise: el resumen de "publicar" trae los comandos para desplegar
+#                  por SSH desde la red interna. Opcional: un runner self-hosted lo hace solo (ONPREM_RUNNER)
 #   3. produccion  main → AWS, con aprobación (environment "produccion"): migraciones en ECS Fargate,
 #                  nueva imagen en Lambda y prueba de /health/ready
 #
@@ -39,7 +40,10 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  ECR_REPOSITORY: qaflow360-backend
+  # Un solo repositorio de ECR para las dos imágenes; el prefijo de la etiqueta dice cuál es
+  # (backend-sha-xxx, frontend-sha-xxx). Las etiquetas que se le pasan a desplegar.sh no lo llevan.
+  ECR_REPOSITORY: ${{ vars.ECR_REPOSITORY || 'qaflow' }}
+  PREFIJO: backend
 
 jobs:
   preparar:
@@ -70,7 +74,7 @@ jobs:
             echo "::error::Producción solo se despliega desde main (rama actual: $RAMA)"; exit 1
           fi
           tag="${IN_TAG:-sha-${GITHUB_SHA::7}}"
-          [[ "$tag" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]] || { echo "::error::Etiqueta inválida: $tag"; exit 1; }
+          [[ "$tag" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$ ]] || { echo "::error::Etiqueta inválida: $tag"; exit 1; }
           publicar=true; [[ -n "$IN_TAG" ]] && publicar=false
           [[ -n "$AWS_ROLE_ARN" ]] || echo "::notice::CD sin configurar: falta la variable AWS_ROLE_ARN (deploy/README.md). No se publica ni se despliega."
           { echo "ambiente=$ambiente"; echo "tag=$tag"; echo "publicar=$publicar"; } >> "$GITHUB_OUTPUT"
@@ -99,7 +103,7 @@ jobs:
         env:
           TAG: ${{ needs.preparar.outputs.tag }}
         run: |
-          if aws ecr describe-images --repository-name "$ECR_REPOSITORY" --image-ids imageTag="$TAG" >/dev/null 2>&1; then
+          if aws ecr describe-images --repository-name "$ECR_REPOSITORY" --image-ids imageTag="$PREFIJO-$TAG" >/dev/null 2>&1; then
             echo "existe=true" >> "$GITHUB_OUTPUT"; echo "La imagen $TAG ya está en ECR: no se reconstruye." >> "$GITHUB_STEP_SUMMARY"
           fi
 
@@ -117,11 +121,35 @@ jobs:
           # Lambda no acepta índices de imagen con atestaciones: manifiesto simple.
           provenance: false
           sbom: false
-          tags: ${{ steps.ecr.outputs.registry }}/${{ env.ECR_REPOSITORY }}:${{ needs.preparar.outputs.tag }}
+          tags: ${{ steps.ecr.outputs.registry }}/${{ env.ECR_REPOSITORY }}:backend-${{ needs.preparar.outputs.tag }}
           cache-from: type=gha,scope=backend-prod
           cache-to: type=gha,scope=backend-prod,mode=max
 
-      - run: echo "Publicada ${{ steps.ecr.outputs.registry }}/${{ env.ECR_REPOSITORY }}:${{ needs.preparar.outputs.tag }}" >> "$GITHUB_STEP_SUMMARY"
+      - run: echo "Publicada ${{ steps.ecr.outputs.registry }}/${{ env.ECR_REPOSITORY }}:backend-${{ needs.preparar.outputs.tag }}" >> "$GITHUB_STEP_SUMMARY"
+
+      # Despliegue manual desde la Kali (el servidor solo tiene red interna: GitHub no le llega por SSH).
+      - name: Comandos para desplegar en el servidor
+        if: needs.preparar.outputs.ambiente == 'staging'
+        env:
+          TAG: ${{ needs.preparar.outputs.tag }}
+          SSH_DESTINO: ${{ vars.ONPREM_SSH || '<usuario>@<servidor>' }}
+          DESTINO: ${{ vars.ONPREM_DIR || '/opt/qaflow360' }}
+        run: |
+          {
+            echo "### Desplegar en el servidor on-premise"
+            echo
+            echo "Desde la Kali (misma red que el servidor):"
+            echo
+            echo '```bash'
+            echo "ssh $SSH_DESTINO"
+            echo "cd $DESTINO"
+            echo "# Kit de despliegue de este mismo commit (compose y scripts; .env y respaldos no se tocan):"
+            echo "for f in compose.yaml .env.example preparar.sh desplegar.sh respaldar.sh; do curl -fsSLO https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${GITHUB_SHA}/deploy/onprem/\$f; done && chmod +x *.sh"
+            echo "./desplegar.sh --api $TAG"
+            echo '```'
+            echo
+            echo "El servidor descarga la imagen de ECR. Para volver atrás: ./desplegar.sh --api <etiqueta anterior> (./desplegar.sh --estado muestra el historial)."
+          } >> "$GITHUB_STEP_SUMMARY"
 
   staging:
     name: Staging (servidor on-premise)
@@ -188,7 +216,7 @@ jobs:
       - name: Migraciones (ECS Fargate)
         run: |
           set -euo pipefail
-          imagen="${{ steps.ecr.outputs.registry }}/${ECR_REPOSITORY}:${TAG}"
+          imagen="${{ steps.ecr.outputs.registry }}/${ECR_REPOSITORY}:backend-${TAG}"
           def="$(aws ecs describe-task-definition --task-definition "$TAREA_MIGRACIONES" --query taskDefinition)"
           nueva="$(jq --arg img "$imagen" '.containerDefinitions[0].image = $img
             | {family, taskRoleArn, executionRoleArn, networkMode, containerDefinitions, requiresCompatibilities, cpu, memory}
@@ -206,7 +234,7 @@ jobs:
         run: |
           set -euo pipefail
           aws lambda update-function-code --function-name "$FUNCION" \
-            --image-uri "${{ steps.ecr.outputs.registry }}/${ECR_REPOSITORY}:${TAG}" --publish --query Version --output text
+            --image-uri "${{ steps.ecr.outputs.registry }}/${ECR_REPOSITORY}:backend-${TAG}" --publish --query Version --output text
           aws lambda wait function-updated-v2 --function-name "$FUNCION"
 
       - name: Prueba de humo
