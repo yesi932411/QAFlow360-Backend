@@ -40,14 +40,16 @@ web="$registro/$repo:frontend-$web_tag"
 [[ "$api_tag$web_tag" == *-mod* ]] && echo "AVISO: hay cambios sin commit; las etiquetas llevan -mod."
 
 echo "==> API      $api"
-docker build --platform linux/amd64 --target production -t "$api" "$backend"
+docker build --platform linux/amd64 --provenance=false --sbom=false --target production -t "$api" "$backend"
 echo "==> Frontend $web"
-docker build --platform linux/amd64 --target production --build-arg VITE_API_URL=/api/v1 -t "$web" "$frontend"
+docker build --platform linux/amd64 --provenance=false --sbom=false --target production --build-arg VITE_API_URL=/api/v1 -t "$web" "$frontend"
 
 if [[ "$modo" == "ecr" ]]; then
   region="$(cut -d. -f4 <<< "$registro")"
   echo "==> Iniciando sesión en ECR ($region, perfil ${AWS_PROFILE:-default})"
-  docker run --rm -v "$HOME/.aws:/root/.aws:ro" -e AWS_PROFILE="${AWS_PROFILE:-default}" \
+  # En Git Bash (Windows) Docker necesita la ruta en formato Windows.
+  aws_dir="$HOME/.aws"; command -v cygpath >/dev/null && aws_dir="$(cygpath -w "$aws_dir")"
+  MSYS_NO_PATHCONV=1 docker run --rm -v "$aws_dir:/root/.aws:ro" -e AWS_PROFILE="${AWS_PROFILE:-default}" \
     public.ecr.aws/aws-cli/aws-cli:2.27.0 ecr get-login-password --region "$region" \
     | docker login --username AWS --password-stdin "$registro"
   trap 'docker logout "$registro" >/dev/null 2>&1 || true' EXIT

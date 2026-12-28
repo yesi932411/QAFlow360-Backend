@@ -79,4 +79,8 @@ COPY --chown=node:node src ./src
 COPY --chown=node:node scripts ./scripts
 # Migraciones SQL: las aplica el servicio migrations (npm run db:migrate) con esta misma imagen.
 COPY --chown=node:node db ./db
+# Autoridades públicas de Amazon RDS (https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem).
+# Con ?sslmode=verify-full en DATABASE_URL, Node verifica el certificado de la RDS contra ellas.
+COPY certs/rds-global-bundle.pem /etc/ssl/certs/rds-global-bundle.pem
+ENV NODE_EXTRA_CA_CERTS=/etc/ssl/certs/rds-global-bundle.pem
 CMD ["node", "src/server.js"]

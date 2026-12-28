@@ -9,6 +9,8 @@ coverage
 !.env.example
 *.pem
 *.key
+# Excepción: certificados públicos de las autoridades de Amazon RDS (no son secretos)
+!certs/rds-global-bundle.pem
 
 # Control de versiones y archivos que no necesita la imagen
 .git

@@ -6,6 +6,7 @@ node_modules/
 .env.*
 !.env.example
 *.pem
+!certs/rds-global-bundle.pem
 *.key
 
 # Pruebas y cobertura
